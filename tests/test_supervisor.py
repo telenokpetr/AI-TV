@@ -200,6 +200,26 @@ async def test_status_requires_recent_output_not_only_process(tmp_path, monkeypa
     assert status["bytes_sent"] == 100
 
 
+async def test_start_failure_is_visible_in_channel_status(tmp_path):
+    class Provider:
+        def now(self):
+            return datetime.now(timezone.utc)
+
+        def latest(self, channel, now):
+            return None
+
+    supervisor = ChannelSupervisor(StreamHub(), tmp_path, encoder="software")
+
+    async def fail_start(channel, command):
+        supervisor.stop_requested.add(channel)
+        raise RuntimeError("spawn failed")
+
+    supervisor.start_process = fail_start
+    await supervisor.run("my", Provider())
+
+    assert supervisor.status("my")["last_error"] == "spawn failed"
+
+
 def test_backoff_is_capped():
     assert ChannelSupervisor.backoff(1) == 1
     assert ChannelSupervisor.backoff(2) == 2

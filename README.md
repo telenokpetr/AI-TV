@@ -117,6 +117,56 @@ npm run dev -- --host 127.0.0.1 --port 7100
 
 Вход по умолчанию: `admin` / `preview-only`. Для другого пароля задайте `IPTV_ADMIN_PASSWORD`. Остановка — `Ctrl+C`; дочерний Python и FFmpeg завершаются вместе с preview.
 
+## Сквозная проверка без внешних загрузок
+
+Генератор создаёт шесть коротких роликов со звуком — по два на канал:
+
+```bash
+python3 scripts/generate_samples.py
+export MEDIA_ROOT="$PWD/samples/media"
+IPTV_ENCODER=software docker compose up --build -d
+```
+
+В панели нажмите **«Подготовить программу»**, затем проверьте MPEG-TS и M3U:
+
+```bash
+python3 scripts/smoke_test.py --base "http://$LAN_IP:8080"
+```
+
+Ожидаются три строки `MPEG-TS sync OK` и `M3U OK`. Для проверки независимого watchdog заморозьте только Kids:
+
+```bash
+docker compose exec controller python -c 'import os,signal,pathlib; targets=[]
+for entry in pathlib.Path("/proc").iterdir():
+    if entry.name.isdigit():
+        try: cmd=(entry/"cmdline").read_bytes().decode(errors="ignore")
+        except OSError: continue
+        if "ffmpeg" in cmd and "kids.ffconcat" in cmd: targets.append(int(entry.name))
+assert len(targets)==1,targets
+os.kill(targets[0],signal.SIGSTOP)
+print("Frozen Kids FFmpeg PID",targets[0])'
+```
+
+Через 15 секунд Kids должен быть завершён и перезапущен, а My и Relax должны продолжить отдавать MPEG-TS. После не менее 30 секунд воспроизведения выполните `docker compose restart controller`: канал обязан продолжиться с позиции по wall-clock, а не с первого ролика. Проверьте смену программы на границе 06:00, отображение current/next в Tvheadend и отказ подготовки при нехватке места в одноразовом тестовом томе. После проверки остановите окружение:
+
+```bash
+docker compose down
+```
+
+Для сетевой проверки отдельно добавьте по одному разрешённому YouTube- и VK-URL, дважды запустите подготовку и убедитесь, что готовые файлы не скачиваются повторно. Текстовый файл, переименованный в `broken.mp4`, должен попасть в журнал ошибок и остаться нетронутым в локальной папке.
+
+### Проверено у владельца
+
+Аппаратная приёмка пока не выполнялась. На реальном NAS выполните:
+
+```bash
+docker compose exec controller sh /app/scripts/check_qsv.sh
+python3 scripts/smoke_test.py --base "http://$LAN_IP:8080"
+docker stats
+```
+
+Проверьте три одновременных QSV-кодирования, нагрузку и температуру, каналы 1/2/3 и current/next на Android TV, LAN-only доступ и пароль администратора. После фактической проверки запишите здесь дату, модель NAS, CPU, версию FFmpeg и использованный плеер. До этого система не считается принятой в производственную эксплуатацию.
+
 ## Проверки разработки
 
 ```bash

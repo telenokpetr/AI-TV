@@ -64,6 +64,22 @@ def test_previous_program_advances_ready_queue(tmp_path):
     repo.reorder_media.assert_called_once_with("my", ["c", "a", "b"])
 
 
+def test_same_program_start_does_not_advance_queue_twice(tmp_path):
+    items = [media("a"), media("b")]
+    repo = configured_repo()
+    repo.list_ready_media.return_value = items
+    repo.latest_program.return_value = Program(
+        "my",
+        START,
+        (ScheduleEntry("a", "A", items[0].path, 0, 86_400),),
+    )
+
+    program = service(repo, tmp_path).prepare_channel("my", START)
+
+    assert program.entries[0].item_id == "a"
+    repo.reorder_media.assert_called_once_with("my", ["a", "b"])
+
+
 def test_source_error_does_not_cancel_other_sources(tmp_path):
     repo = configured_repo()
     sources = [
@@ -157,6 +173,7 @@ def test_prepare_all_isolates_channel_failures_and_publishes_xmltv(tmp_path):
         SimpleNamespace(key="kids"),
         SimpleNamespace(key="relax"),
     ]
+    repo.latest_program.return_value = None
     preparation = service(repo, tmp_path)
     good = Program("my", START, (ScheduleEntry("a", "A", media().path, 0, 86_400),))
     preparation.prepare_channel = Mock(side_effect=[good, RuntimeError("no media"), good])

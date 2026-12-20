@@ -13,9 +13,10 @@ def xmltv_time(value: datetime) -> str:
 
 def render_xmltv(programs: list[Program]) -> bytes:
     root = Element("tv", {"generator-info-name": "local-iptv-manager"})
-    for program in programs:
-        channel = SubElement(root, "channel", {"id": program.channel})
-        SubElement(channel, "display-name").text = CHANNEL_NAMES[program.channel]
+    channel_ids = list(dict.fromkeys(program.channel for program in programs))
+    for channel_id in channel_ids:
+        channel = SubElement(root, "channel", {"id": channel_id})
+        SubElement(channel, "display-name").text = CHANNEL_NAMES[channel_id]
 
     for program in programs:
         for entry in program.entries:

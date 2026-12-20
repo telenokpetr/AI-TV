@@ -24,6 +24,7 @@ class ChannelSupervisor:
         self.worker_tasks = {}
         self.program_provider = None
         self.stop_requested = set()
+        self.errors = {}
         self.builder = FFmpegCommandBuilder()
 
     async def pump_once(self, channel: str, process):
@@ -117,11 +118,16 @@ class ChannelSupervisor:
                 command = self.builder.slate(channel, self.encoder)
             started = time.monotonic()
             try:
-                await self.start_process(channel, command)
+                returncode = await self.start_process(channel, command)
+                if returncode:
+                    self.errors[channel] = f"FFmpeg exited with code {returncode}"
+                else:
+                    self.errors.pop(channel, None)
                 failures = 0 if time.monotonic() - started >= 60 else failures + 1
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as error:
+                self.errors[channel] = str(error)
                 failures += 1
             if channel not in self.stop_requested:
                 await asyncio.sleep(self.backoff(failures))
@@ -144,6 +150,7 @@ class ChannelSupervisor:
             "bytes_sent": progress.bytes_sent if progress else 0,
             "last_progress_age": now - progress.last_progress if progress else None,
             "stopped": channel in self.stop_requested,
+            "last_error": self.errors.get(channel),
         }
 
     @staticmethod

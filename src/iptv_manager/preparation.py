@@ -1,6 +1,6 @@
 import shutil
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -61,7 +61,7 @@ class PreparationService:
                 for item in self.repo.list_ready_media(channel)
             ]
             previous = self.repo.latest_program(channel, now)
-            if previous:
+            if previous and previous.start_at < now:
                 ready = advance_queue(ready, previous)
             self.repo.reorder_media(channel, [item.id for item in ready])
             program = build_program(channel, ready, now)
@@ -86,9 +86,15 @@ class PreparationService:
             except Exception as error:
                 result[channel.key] = error
 
-        programs = [
-            program for program in result.values() if not isinstance(program, Exception)
-        ]
+        programs = []
+        current_cutoff = now - timedelta(microseconds=1)
+        for channel in self.repo.list_channels():
+            previous = self.repo.latest_program(channel.key, current_cutoff)
+            if previous:
+                programs.append(previous)
+            prepared = result[channel.key]
+            if not isinstance(prepared, Exception):
+                programs.append(prepared)
         if programs:
             from iptv_manager.epg import publish_xmltv, render_xmltv
 
