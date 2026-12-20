@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,3 +22,8 @@ class Settings(BaseSettings):
     cookie_file: Path | None = None
     min_free_bytes: int = Field(default=5 * 1024**3, ge=0)
     stall_timeout: float = Field(default=15, gt=0)
+
+    @field_validator("cookie_file", mode="before")
+    @classmethod
+    def empty_cookie_file_is_disabled(cls, value):
+        return None if value == "" else value

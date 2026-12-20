@@ -1,0 +1,54 @@
+services:
+  controller:
+    build: .
+    environment:
+      IPTV_ADMIN_USER: ${ADMIN_USER:?Set ADMIN_USER}
+      IPTV_ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
+      IPTV_TIMEZONE: ${TZ:-Europe/Saratov}
+      IPTV_ENCODER: ${IPTV_ENCODER:-qsv}
+      IPTV_TVH_STREAM_URL: http://${LAN_IP:?Set LAN_IP}:9982
+      IPTV_COOKIE_FILE: ${IPTV_COOKIE_FILE:-}
+      TZ: ${TZ:-Europe/Saratov}
+    volumes:
+      - ./data:/data
+      - ${MEDIA_ROOT:?Set MEDIA_ROOT}:/media:ro
+      - tvheadend_config:/tvh
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - ${VIDEO_GID:?Set VIDEO_GID}
+      - ${RENDER_GID:?Set RENDER_GID}
+    ports:
+      - ${LAN_IP}:8080:8000
+    expose:
+      - "8000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  tvheadend:
+    image: ghcr.io/tvheadend/tvheadend:latest
+    environment:
+      TZ: ${TZ:-Europe/Saratov}
+    volumes:
+      - tvheadend_config:/var/lib/tvheadend
+    ports:
+      - ${LAN_IP}:9981:9981
+      - ${LAN_IP}:9982:9982
+    depends_on:
+      controller:
+        condition: service_healthy
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-O", "-", "-q", "http://localhost:9981/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  tvheadend_config:

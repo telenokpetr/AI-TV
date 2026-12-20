@@ -1,0 +1,8 @@
+{
+  "name": "local-iptv-manager-preview",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs"
+  }
+}

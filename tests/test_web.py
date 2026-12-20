@@ -190,6 +190,10 @@ def test_settings_reject_unknown_encoder(tmp_path):
         Settings(encoder="automatic", data_dir=tmp_path)
 
 
+def test_settings_treat_empty_cookie_file_as_disabled(tmp_path):
+    assert Settings(cookie_file="", data_dir=tmp_path).cookie_file is None
+
+
 def test_dashboard_contains_channel_controls(repo, tmp_path):
     response = client(repo, tmp_path).get("/", headers=auth())
 
