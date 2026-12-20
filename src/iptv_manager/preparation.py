@@ -1,0 +1,118 @@
+import shutil
+import threading
+from datetime import datetime
+from pathlib import Path
+
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+
+from iptv_manager.media import ensure_audio_track
+from iptv_manager.scheduling import advance_queue, build_program
+
+
+class PreparationService:
+    def __init__(
+        self,
+        repo,
+        download_service,
+        local_scanner,
+        media_validator,
+        normalized_dir: Path,
+        min_free_bytes: int = 5 * 1024**3,
+        epg_socket: str | None = None,
+    ):
+        self.repo = repo
+        self.downloads = download_service
+        self.local = local_scanner
+        self.validator = media_validator
+        self.normalized_dir = normalized_dir
+        self.min_free_bytes = min_free_bytes
+        self.epg_socket = epg_socket
+        self._lock = threading.Lock()
+
+    def prepare_channel(self, channel: str, now: datetime):
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("preparation is already running")
+        try:
+            self.normalized_dir.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(self.normalized_dir).free < self.min_free_bytes:
+                raise RuntimeError("insufficient free space for preparation")
+
+            for source in self.repo.list_sources(channel):
+                try:
+                    if source.kind == "local":
+                        items = self.local.scan(channel, Path(source.url))
+                        for item in items:
+                            normalized = ensure_audio_track(item, self.normalized_dir)
+                            self.repo.upsert_media(normalized)
+                        for path, error in self.local.errors:
+                            self.repo.record_event(
+                                channel, "local_media_invalid", f"{path}: {error}"
+                            )
+                    else:
+                        self.downloads.ingest(source)
+                except Exception as error:
+                    self.repo.record_event(
+                        channel, "source_error", f"{source.url}: {error}"
+                    )
+
+            ready = [
+                ensure_audio_track(item, self.normalized_dir)
+                for item in self.repo.list_ready_media(channel)
+            ]
+            previous = self.repo.latest_program(channel, now)
+            if previous:
+                ready = advance_queue(ready, previous)
+            self.repo.reorder_media(channel, [item.id for item in ready])
+            program = build_program(channel, ready, now)
+            self.repo.save_program(program)
+            self.repo.record_event(
+                channel,
+                "prepare_success",
+                f"{now.isoformat()}: {len(program.entries)} entries",
+            )
+            return program
+        except Exception as error:
+            self.repo.record_event(channel, "prepare_error", str(error))
+            raise
+        finally:
+            self._lock.release()
+
+    def prepare_all(self, now: datetime):
+        result = {}
+        for channel in self.repo.list_channels():
+            try:
+                result[channel.key] = self.prepare_channel(channel.key, now)
+            except Exception as error:
+                result[channel.key] = error
+
+        programs = [
+            program for program in result.values() if not isinstance(program, Exception)
+        ]
+        if programs:
+            from iptv_manager.epg import publish_xmltv, render_xmltv
+
+            payload = render_xmltv(programs)
+            target = self.normalized_dir.parent / "epg.xml"
+            temporary = target.with_suffix(".tmp")
+            temporary.write_bytes(payload)
+            temporary.replace(target)
+            if self.epg_socket and Path(self.epg_socket).exists():
+                publish_xmltv(self.epg_socket, payload)
+        return result
+
+
+def start_nightly_scheduler(
+    service: PreparationService, timezone_name: str, next_start_at
+):
+    scheduler = BackgroundScheduler(timezone=timezone_name)
+    scheduler.add_job(
+        lambda: service.prepare_all(next_start_at()),
+        CronTrigger(hour=1, minute=0, timezone=timezone_name),
+        id="nightly-preparation",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.start()
+    return scheduler

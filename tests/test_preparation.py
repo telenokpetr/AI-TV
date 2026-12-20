@@ -1,0 +1,180 @@
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from iptv_manager.domain import MediaItem, Program, ScheduleEntry, SourceSpec
+from iptv_manager.preparation import PreparationService, start_nightly_scheduler
+
+
+START = datetime(2026, 12, 20, 6, tzinfo=timezone.utc)
+
+
+def media(key: str = "film") -> MediaItem:
+    return MediaItem(key, "my", key.title(), Path(f"/{key}.mkv"), 60, "local")
+
+
+def service(repo, tmp_path, min_free_bytes=0):
+    return PreparationService(
+        repo,
+        Mock(),
+        Mock(),
+        Mock(),
+        tmp_path / "normalized",
+        min_free_bytes=min_free_bytes,
+    )
+
+
+def configured_repo(item=None):
+    repo = Mock()
+    repo.list_sources.return_value = []
+    repo.latest_program.return_value = None
+    repo.list_ready_media.return_value = [item or media()]
+    return repo
+
+
+def test_prepare_uses_ready_media_and_saves_program(tmp_path):
+    repo = configured_repo()
+    program = service(repo, tmp_path).prepare_channel("my", START)
+
+    repo.save_program.assert_called_once_with(program)
+    assert sum(entry.duration for entry in program.entries) == 86_400
+    repo.record_event.assert_any_call("my", "prepare_success", program.start_at.isoformat() + ": 1440 entries")
+
+
+def test_previous_program_advances_ready_queue(tmp_path):
+    items = [media("a"), media("b"), media("c")]
+    repo = configured_repo()
+    repo.list_ready_media.return_value = items
+    repo.latest_program.return_value = Program(
+        "my",
+        START - timedelta(days=1),
+        (
+            ScheduleEntry("a", "A", items[0].path, 0, 43_200),
+            ScheduleEntry("b", "B", items[1].path, 43_200, 43_200),
+        ),
+    )
+
+    program = service(repo, tmp_path).prepare_channel("my", START)
+
+    assert program.entries[0].item_id == "c"
+    repo.reorder_media.assert_called_once_with("my", ["c", "a", "b"])
+
+
+def test_source_error_does_not_cancel_other_sources(tmp_path):
+    repo = configured_repo()
+    sources = [
+        SourceSpec(1, "my", "youtube_video", "https://youtu.be/bad"),
+        SourceSpec(2, "my", "vk_video", "https://vk.com/video1_2"),
+    ]
+    repo.list_sources.return_value = sources
+    preparation = service(repo, tmp_path)
+    preparation.downloads.ingest.side_effect = [RuntimeError("network down"), None]
+
+    program = preparation.prepare_channel("my", START)
+
+    assert preparation.downloads.ingest.call_count == 2
+    assert len(program.entries) == 1_440
+    repo.record_event.assert_any_call(
+        "my", "source_error", "https://youtu.be/bad: network down"
+    )
+    repo.save_program.assert_called_once_with(program)
+
+
+def test_local_scan_errors_are_logged(tmp_path):
+    repo = configured_repo()
+    repo.list_sources.return_value = [SourceSpec(1, "my", "local", "/media/My")]
+    preparation = service(repo, tmp_path)
+    preparation.local.scan.return_value = []
+    invalid_path = Path("/media/My/bad.mkv")
+    preparation.local.errors = [(invalid_path, "broken")]
+
+    preparation.prepare_channel("my", START)
+
+    repo.record_event.assert_any_call(
+        "my", "local_media_invalid", f"{invalid_path}: broken"
+    )
+    repo.save_program.assert_called_once()
+
+
+def test_insufficient_space_keeps_previous_program(tmp_path, monkeypatch):
+    repo = configured_repo()
+    monkeypatch.setattr(
+        "iptv_manager.preparation.shutil.disk_usage",
+        lambda path: SimpleNamespace(free=1024),
+    )
+
+    with pytest.raises(RuntimeError, match="insufficient free space"):
+        service(repo, tmp_path, min_free_bytes=2048).prepare_channel("my", START)
+
+    repo.save_program.assert_not_called()
+    repo.list_sources.assert_not_called()
+    repo.record_event.assert_any_call("my", "prepare_error", "insufficient free space for preparation")
+
+
+def test_failed_preparation_does_not_replace_program(tmp_path):
+    repo = configured_repo()
+    repo.list_ready_media.side_effect = RuntimeError("database busy")
+
+    with pytest.raises(RuntimeError, match="database busy"):
+        service(repo, tmp_path).prepare_channel("my", START)
+
+    repo.save_program.assert_not_called()
+    repo.record_event.assert_any_call("my", "prepare_error", "database busy")
+
+
+def test_concurrent_preparation_is_rejected(tmp_path):
+    repo = configured_repo()
+    preparation = service(repo, tmp_path)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_sources(channel):
+        entered.set()
+        release.wait(timeout=2)
+        return []
+
+    repo.list_sources.side_effect = slow_sources
+    first = threading.Thread(target=lambda: preparation.prepare_channel("my", START))
+    first.start()
+    assert entered.wait(timeout=1)
+    try:
+        with pytest.raises(RuntimeError, match="already running"):
+            preparation.prepare_channel("my", START)
+    finally:
+        release.set()
+        first.join(timeout=2)
+    assert not first.is_alive()
+
+
+def test_prepare_all_isolates_channel_failures_and_publishes_xmltv(tmp_path):
+    repo = Mock()
+    repo.list_channels.return_value = [
+        SimpleNamespace(key="my"),
+        SimpleNamespace(key="kids"),
+        SimpleNamespace(key="relax"),
+    ]
+    preparation = service(repo, tmp_path)
+    good = Program("my", START, (ScheduleEntry("a", "A", media().path, 0, 86_400),))
+    preparation.prepare_channel = Mock(side_effect=[good, RuntimeError("no media"), good])
+
+    result = preparation.prepare_all(START)
+
+    assert result["my"] is good
+    assert isinstance(result["kids"], RuntimeError)
+    assert (tmp_path / "epg.xml").exists()
+
+
+def test_nightly_scheduler_runs_at_one_and_shuts_down(tmp_path):
+    preparation = Mock()
+    scheduler = start_nightly_scheduler(preparation, "Europe/Saratov", lambda: START)
+    try:
+        job = scheduler.get_job("nightly-preparation")
+        assert job is not None
+        assert "hour='1'" in str(job.trigger)
+        assert "minute='0'" in str(job.trigger)
+    finally:
+        scheduler.shutdown(wait=False)
