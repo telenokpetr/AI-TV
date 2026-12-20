@@ -4,9 +4,13 @@ import shutil
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, HTTPException
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
 
 from iptv_manager.domain import SourceKind, SourceSpec
@@ -204,5 +208,21 @@ def create_app(settings, repo, supervisor, hub, preparation):
             "current": {"title": current.title, "item_id": current.item_id},
             "next": {"title": following.title, "item_id": following.item_id},
         }
+
+    package_dir = Path(__file__).parent
+    app.mount(
+        "/static",
+        StaticFiles(directory=package_dir / "static"),
+        name="static",
+    )
+    templates = Jinja2Templates(directory=package_dir / "templates")
+
+    @app.get("/", dependencies=[Depends(require_auth)])
+    def dashboard(request: Request):
+        return templates.TemplateResponse(
+            request,
+            "dashboard.html",
+            {"playlist_url": f"{settings.tvh_stream_url.rstrip('/')}/playlist"},
+        )
 
     return app

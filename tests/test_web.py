@@ -188,3 +188,17 @@ def test_unknown_stream_is_rejected(repo, tmp_path):
 def test_settings_reject_unknown_encoder(tmp_path):
     with pytest.raises(ValidationError):
         Settings(encoder="automatic", data_dir=tmp_path)
+
+
+def test_dashboard_contains_channel_controls(repo, tmp_path):
+    response = client(repo, tmp_path).get("/", headers=auth())
+
+    assert response.status_code == 200
+    assert "My" in response.text and "Kids" in response.text and "Relax" in response.text
+    assert 'data-action="prepare"' in response.text
+    assert 'data-control="restart"' in response.text
+    assert "/static/app.js" in response.text
+
+
+def test_dashboard_requires_password(repo, tmp_path):
+    assert client(repo, tmp_path).get("/").status_code == 401

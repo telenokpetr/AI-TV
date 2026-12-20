@@ -1,0 +1,271 @@
+let channel = "my";
+let refreshing = false;
+let toastTimer;
+const channelNames = { my: "My", kids: "Kids", relax: "Relax" };
+const sourceNames = {
+  youtube_video: "YouTube · ролик",
+  youtube_playlist: "YouTube · плейлист",
+  youtube_channel: "YouTube · канал",
+  vk_video: "VK Video · ролик",
+  local: "Локальная папка",
+};
+
+function toast(message, isError = false) {
+  const element = document.querySelector("#toast");
+  clearTimeout(toastTimer);
+  element.textContent = message;
+  element.classList.toggle("error", isError);
+  element.classList.add("show");
+  toastTimer = setTimeout(() => element.classList.remove("show"), 4000);
+}
+
+async function api(path, options = {}) {
+  const headers = { Accept: "application/json", ...(options.headers || {}) };
+  if (options.body) headers["Content-Type"] = "application/json";
+  const response = await fetch(path, { ...options, headers });
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = text; }
+  }
+  if (!response.ok) {
+    const detail = data && typeof data === "object" ? data.detail : data;
+    throw new Error(detail || `Ошибка HTTP ${response.status}`);
+  }
+  return data;
+}
+
+function formatBytes(value) {
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} ГБ`;
+  return `${(value / 1024 ** 2).toFixed(0)} МБ`;
+}
+
+function formatDuration(value) {
+  const seconds = Math.round(value);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`
+    : `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function actionButton(label, action, kind = "") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  if (kind) button.classList.add(kind);
+  button.addEventListener("click", () => perform(action));
+  return button;
+}
+
+async function perform(action) {
+  try {
+    await action();
+    await refresh();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function renderStream(status) {
+  const state = document.querySelector("#stream-state");
+  const dot = document.createElement("span");
+  dot.className = "status-dot";
+  const label = document.createElement("span");
+  label.textContent = status.streaming ? "В эфире · поток активен" : status.stopped ? "Канал остановлен" : "Поток отсутствует или завис";
+  state.classList.toggle("offline", !status.streaming);
+  state.replaceChildren(dot, label);
+  document.querySelector('[data-control="start"]').disabled = status.running && !status.stopped;
+  document.querySelector('[data-control="stop"]').disabled = status.stopped;
+  document.querySelector("#status").textContent = JSON.stringify(status, null, 2);
+}
+
+function renderSources(sources) {
+  const root = document.querySelector("#sources");
+  document.querySelector("#source-count").textContent = String(sources.length);
+  root.replaceChildren();
+  if (!sources.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "Источников пока нет. Добавьте первый выше.";
+    root.append(empty);
+    return;
+  }
+  sources.forEach((source) => {
+    const row = document.createElement("div");
+    row.className = "row";
+    const content = document.createElement("div");
+    const title = document.createElement("p");
+    title.className = "row-title";
+    title.textContent = sourceNames[source.kind] || source.kind;
+    const url = document.createElement("p");
+    url.className = "row-meta";
+    url.textContent = source.url;
+    content.append(title, url);
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+    actions.append(
+      actionButton(source.enabled ? "Отключить" : "Включить", async () => {
+        await api(`/api/sources/${source.id}/enabled`, { method: "POST", body: JSON.stringify({ enabled: !source.enabled }) });
+        toast(source.enabled ? "Источник отключён" : "Источник включён");
+      }),
+      actionButton("Удалить", async () => {
+        if (!window.confirm(`Удалить источник ${source.url}?`)) return;
+        await api(`/api/sources/${source.id}`, { method: "DELETE" });
+        toast("Источник удалён");
+      }, "danger"),
+    );
+    row.append(content, actions);
+    root.append(row);
+  });
+}
+
+function renderMedia(media) {
+  const root = document.querySelector("#media");
+  document.querySelector("#media-count").textContent = String(media.length);
+  root.replaceChildren();
+  if (!media.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "Нет проверенных файлов. Нажмите «Подготовить программу» после добавления источника.";
+    root.append(empty);
+    return;
+  }
+  media.forEach((item, index) => {
+    const row = document.createElement("div");
+    row.className = "row";
+    const content = document.createElement("div");
+    const title = document.createElement("p");
+    title.className = "row-title";
+    title.textContent = `${index + 1}. ${item.title}`;
+    const meta = document.createElement("p");
+    meta.className = "row-meta";
+    meta.textContent = `${formatDuration(item.duration)} · ${item.origin}`;
+    content.append(title, meta);
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+    const move = async (target) => {
+      const ids = media.map((entry) => entry.id);
+      [ids[index], ids[target]] = [ids[target], ids[index]];
+      await api(`/api/channels/${channel}/queue`, { method: "POST", body: JSON.stringify({ item_ids: ids }) });
+    };
+    const up = actionButton("Выше", () => move(index - 1));
+    up.disabled = index === 0;
+    const down = actionButton("Ниже", () => move(index + 1));
+    down.disabled = index === media.length - 1;
+    actions.append(up, down, actionButton("Исключить", async () => {
+      if (!window.confirm(`Исключить «${item.title}» из следующей программы?`)) return;
+      await api(`/api/media/${item.id}/status`, { method: "POST", body: JSON.stringify({ status: "excluded" }) });
+      toast("Ролик исключён из очереди");
+    }, "danger"));
+    row.append(content, actions);
+    root.append(row);
+  });
+}
+
+function renderSystem(system) {
+  document.querySelector("#disk-free").textContent = formatBytes(system.disk.free);
+  document.querySelector("#cache-size").textContent = formatBytes(system.cache_bytes);
+  const root = document.querySelector("#events");
+  root.replaceChildren();
+  if (!system.events.length) {
+    const empty = document.createElement("li");
+    empty.className = "empty";
+    empty.textContent = "Событий пока нет.";
+    root.append(empty);
+    return;
+  }
+  system.events.forEach((event) => {
+    const item = document.createElement("li");
+    item.dataset.kind = event.kind;
+    const time = document.createElement("time");
+    time.textContent = `${event.created_at.replace("T", " ").slice(0, 19)} · ${event.channel || "system"} · ${event.kind}`;
+    const message = document.createElement("span");
+    message.textContent = event.message;
+    item.append(time, message);
+    root.append(item);
+  });
+}
+
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const [now, statuses, sources, media, system] = await Promise.all([
+      api(`/api/channels/${channel}/now`),
+      api("/api/status"),
+      api(`/api/channels/${channel}/sources`),
+      api(`/api/channels/${channel}/media`),
+      api("/api/system"),
+    ]);
+    document.querySelector("#now-title").textContent = now.current ? now.current.title : "Нет программы";
+    document.querySelector("#next-title").textContent = now.next ? `Далее: ${now.next.title}` : "Добавьте источник и подготовьте суточную программу";
+    renderStream(statuses[channel]);
+    renderSources(sources);
+    renderMedia(media);
+    renderSystem(system);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    refreshing = false;
+  }
+}
+
+document.querySelectorAll("[data-channel]").forEach((button) => {
+  button.addEventListener("click", () => {
+    if (button.dataset.channel === channel) return;
+    channel = button.dataset.channel;
+    document.querySelectorAll("[data-channel]").forEach((item) => {
+      const active = item === button;
+      item.classList.toggle("active", active);
+      item.setAttribute("aria-pressed", String(active));
+    });
+    const consoleElement = document.querySelector("#console");
+    consoleElement.classList.add("switching");
+    setTimeout(() => consoleElement.classList.remove("switching"), 140);
+    refresh();
+  });
+});
+
+document.querySelector("#source-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  perform(async () => {
+    const data = Object.fromEntries(new FormData(form));
+    await api(`/api/channels/${channel}/sources`, { method: "POST", body: JSON.stringify(data) });
+    form.reset();
+    toast(`Источник добавлен на канал ${channelNames[channel]}`);
+  }).finally(() => { submit.disabled = false; });
+});
+
+document.querySelector('#source-form select[name="kind"]').addEventListener("change", (event) => {
+  const input = document.querySelector('#source-form input[name="url"]');
+  input.placeholder = event.target.value === "local" ? `/media/${channelNames[channel]}` : "https://…";
+});
+
+document.querySelectorAll("[data-control]").forEach((button) => {
+  button.addEventListener("click", () => perform(async () => {
+    await api(`/api/channels/${channel}/control`, { method: "POST", body: JSON.stringify({ action: button.dataset.control }) });
+    toast(`Команда «${button.textContent}» выполнена для ${channelNames[channel]}`);
+  }));
+});
+
+document.querySelector('[data-action="prepare"]').addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = "Подготовка…";
+  toast("Скачивание и проверка файлов запущены");
+  perform(async () => {
+    const results = await api("/api/jobs/prepare", { method: "POST" });
+    const failed = Object.values(results).filter((result) => result.status === "error").length;
+    toast(failed ? `Подготовка завершена с ошибками: ${failed} канал(а)` : "Новая суточная программа готова", failed > 0);
+  }).finally(() => {
+    button.disabled = false;
+    button.textContent = "Подготовить программу";
+  });
+});
+
+refresh();
+setInterval(() => { if (!document.hidden) refresh(); }, 10000);

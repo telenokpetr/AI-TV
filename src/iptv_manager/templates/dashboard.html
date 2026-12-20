@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><span class="brand-code">LOCAL / 03</span><h1>Менеджер эфира</h1></div>
+    <div class="topbar-actions"><span class="network-state"><span class="status-dot"></span>ЛОКАЛЬНАЯ СЕТЬ</span><button class="primary" data-action="prepare">Подготовить программу</button></div>
+  </header>
+
+  <nav class="channel-strip" aria-label="Каналы">
+    <button data-channel="my" class="active" aria-pressed="true"><span class="channel-number">CH 01</span><span class="channel-name">My</span><span class="channel-caption">Личная подборка</span></button>
+    <button data-channel="kids" aria-pressed="false"><span class="channel-number">CH 02</span><span class="channel-name">Kids</span><span class="channel-caption">Детский эфир</span></button>
+    <button data-channel="relax" aria-pressed="false"><span class="channel-number">CH 03</span><span class="channel-name">Relax</span><span class="channel-caption">Спокойный фон</span></button>
+  </nav>
+
+  <main id="console">
+    <section class="playout" aria-labelledby="now-title">
+      <div class="playout-main">
+        <div id="stream-state" class="on-air"><span class="status-dot"></span><span>Проверка потока…</span></div>
+        <p class="section-label">СЕЙЧАС В ЭФИРЕ</p>
+        <h2 id="now-title">Загрузка программы…</h2>
+        <p id="next-title" class="next-title"></p>
+      </div>
+      <div class="playout-controls" aria-label="Управление потоком">
+        <button data-control="start">Старт</button>
+        <button data-control="stop">Стоп</button>
+        <button data-control="restart">Перезапуск</button>
+        <p class="control-hint">Позиция восстанавливается по текущему времени</p>
+      </div>
+    </section>
+
+    <div class="workspace">
+      <div class="primary-column">
+        <section class="source-editor" aria-labelledby="add-source-title">
+          <div class="section-heading"><div><p class="section-label">НОВЫЙ ИСТОЧНИК</p><h2 id="add-source-title">Добавить в следующую программу</h2></div><span class="schedule-note">Смена в 06:00</span></div>
+          <form id="source-form">
+            <label><span>Тип источника</span><select name="kind"><option value="youtube_video">YouTube: ролик</option><option value="youtube_playlist">YouTube: плейлист</option><option value="youtube_channel">YouTube: канал</option><option value="vk_video">VK Video: ролик</option><option value="local">Локальная папка</option></select></label>
+            <label class="url-field"><span>Ссылка или путь</span><input name="url" required placeholder="https://… или /media/My" autocomplete="off"></label>
+            <button class="primary" type="submit">Добавить</button>
+          </form>
+          <p class="form-note">Скачивание и проверка начнутся при подготовке. Текущий эфир при этом не меняется.</p>
+        </section>
+
+        <section aria-labelledby="sources-title">
+          <div class="section-heading"><div><p class="section-label">ВХОДЫ</p><h2 id="sources-title">Источники</h2></div><span id="source-count" class="count">0</span></div>
+          <div id="sources" class="rows"><p class="empty">Загрузка…</p></div>
+        </section>
+
+        <section aria-labelledby="queue-title">
+          <div class="section-heading"><div><p class="section-label">ПОРЯДОК ВОСПРОИЗВЕДЕНИЯ</p><h2 id="queue-title">Очередь</h2></div><span id="media-count" class="count">0</span></div>
+          <div id="media" class="rows"><p class="empty">Загрузка…</p></div>
+        </section>
+      </div>
+
+      <aside class="diagnostics" aria-label="Диагностика">
+        <section>
+          <p class="section-label">ХРАНИЛИЩЕ</p>
+          <div class="storage-grid"><div><strong id="disk-free">—</strong><span>свободно</span></div><div><strong id="cache-size">—</strong><span>кэш роликов</span></div></div>
+          <p class="form-note">Автоочистка выключена. Локальные оригиналы доступны только для чтения.</p>
+        </section>
+        <section>
+          <p class="section-label">ПРОЦЕСС FFMPEG</p>
+          <pre id="status">Загрузка…</pre>
+        </section>
+        <section>
+          <div class="section-heading"><h2>События</h2><span class="schedule-note">последние 100</span></div>
+          <ol id="events" class="event-log"><li class="empty">Загрузка…</li></ol>
+        </section>
+        <section class="playlist-section">
+          <p class="section-label">ANDROID TV / IPTV</p>
+          <h2>Плейлист для просмотра</h2>
+          <p>Откройте M3U в плеере после однократной настройки Tvheadend.</p>
+          <a class="playlist-link" href="{{ playlist_url }}" target="_blank" rel="noopener noreferrer">Открыть M3U-плейлист ↗</a>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <footer><span>Подготовка ежедневно в 01:00</span><span>Europe / Saratov · 24 часа эфира</span></footer>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+{% endblock %}
