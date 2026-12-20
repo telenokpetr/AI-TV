@@ -120,6 +120,10 @@ class Repository:
                 "UPDATE sources SET enabled=? WHERE id=?", (int(enabled), source_id)
             )
 
+    def delete_source(self, source_id: int):
+        with self.connect() as db:
+            db.execute("DELETE FROM sources WHERE id=?", (source_id,))
+
     def upsert_media(self, item: MediaItem):
         with self.connect() as db:
             db.execute(

@@ -1,0 +1,208 @@
+import asyncio
+import secrets
+import shutil
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from pydantic import BaseModel, ConfigDict, Field
+
+from iptv_manager.domain import SourceKind, SourceSpec
+from iptv_manager.scheduling import locate_cyclic, locate_entry
+from iptv_manager.tvheadend import CHANNELS, render_input_playlist
+
+security = HTTPBasic()
+CHANNEL_KEYS = {channel[0] for channel in CHANNELS}
+
+
+class SourceInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    kind: SourceKind
+    url: str = Field(min_length=1)
+
+
+class ControlInput(BaseModel):
+    action: str
+
+
+class EnabledInput(BaseModel):
+    enabled: bool
+
+
+class MediaStatusInput(BaseModel):
+    status: str
+
+
+class QueueInput(BaseModel):
+    item_ids: list[str]
+
+
+def create_app(settings, repo, supervisor, hub, preparation):
+    app = FastAPI(title="Local IPTV Manager")
+    app.supervisor = supervisor
+    app.preparation = preparation
+
+    def require_auth(credentials: HTTPBasicCredentials = Depends(security)):
+        valid = secrets.compare_digest(
+            credentials.username, settings.admin_user
+        ) and secrets.compare_digest(credentials.password, settings.admin_password)
+        if not valid:
+            raise HTTPException(
+                401, "Invalid credentials", {"WWW-Authenticate": "Basic"}
+            )
+
+    def require_channel(channel: str):
+        if channel not in CHANNEL_KEYS:
+            raise HTTPException(404, "Unknown channel")
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok"}
+
+    @app.get("/tvheadend/channels.m3u")
+    def playlist():
+        return PlainTextResponse(
+            render_input_playlist("http://controller:8000"),
+            media_type="audio/x-mpegurl",
+        )
+
+    @app.get("/streams/{channel}")
+    async def stream(channel: str):
+        require_channel(channel)
+        queue = await hub.subscribe(channel)
+
+        async def body():
+            try:
+                while True:
+                    yield await queue.get()
+            finally:
+                await hub.unsubscribe(channel, queue)
+
+        return StreamingResponse(body(), media_type="video/mp2t")
+
+    @app.get("/api/channels", dependencies=[Depends(require_auth)])
+    def channels():
+        return [channel.__dict__ for channel in repo.list_channels()]
+
+    @app.get("/api/channels/{channel}/sources", dependencies=[Depends(require_auth)])
+    def sources(channel: str):
+        require_channel(channel)
+        return [
+            source.__dict__
+            for source in repo.list_sources(channel, enabled_only=False)
+        ]
+
+    @app.post("/api/channels/{channel}/sources", dependencies=[Depends(require_auth)])
+    def add_source(channel: str, source: SourceInput):
+        require_channel(channel)
+        source_id = repo.add_source(
+            SourceSpec(None, channel, source.kind, source.url, True, 0)
+        )
+        return {"id": source_id}
+
+    @app.post("/api/sources/{source_id}/enabled", dependencies=[Depends(require_auth)])
+    def enable_source(source_id: int, command: EnabledInput):
+        repo.set_source_enabled(source_id, command.enabled)
+        return {"id": source_id, "enabled": command.enabled}
+
+    @app.delete("/api/sources/{source_id}", dependencies=[Depends(require_auth)])
+    def delete_source(source_id: int):
+        repo.delete_source(source_id)
+        return {"id": source_id, "deleted": True}
+
+    @app.get("/api/channels/{channel}/media", dependencies=[Depends(require_auth)])
+    def media(channel: str):
+        require_channel(channel)
+        return [
+            item.__dict__ | {"path": str(item.path)}
+            for item in repo.list_ready_media(channel)
+        ]
+
+    @app.post("/api/media/{item_id}/status", dependencies=[Depends(require_auth)])
+    def media_status(item_id: str, command: MediaStatusInput):
+        try:
+            repo.set_media_status(item_id, command.status)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        return {"id": item_id, "status": command.status}
+
+    @app.post("/api/channels/{channel}/queue", dependencies=[Depends(require_auth)])
+    def reorder(channel: str, command: QueueInput):
+        require_channel(channel)
+        repo.reorder_media(channel, command.item_ids)
+        return {"channel": channel, "item_ids": command.item_ids}
+
+    @app.get("/api/system", dependencies=[Depends(require_auth)])
+    def system():
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+        disk = shutil.disk_usage(settings.data_dir)
+        cache = settings.data_dir / "cache"
+        cache_bytes = (
+            sum(path.stat().st_size for path in cache.rglob("*") if path.is_file())
+            if cache.exists()
+            else 0
+        )
+        return {
+            "disk": {
+                "total": disk.total,
+                "used": disk.used,
+                "free": disk.free,
+            },
+            "cache_bytes": cache_bytes,
+            "events": repo.list_events(limit=100),
+        }
+
+    @app.get("/api/status", dependencies=[Depends(require_auth)])
+    def status():
+        return {key: supervisor.status(key) for key, _, _ in CHANNELS}
+
+    @app.post("/api/jobs/prepare", dependencies=[Depends(require_auth)])
+    async def prepare():
+        now = datetime.now(ZoneInfo(settings.timezone))
+        next_start = now.replace(hour=6, minute=0, second=0, microsecond=0)
+        if next_start <= now:
+            next_start += timedelta(days=1)
+        results = await asyncio.to_thread(preparation.prepare_all, next_start)
+        return {
+            channel: (
+                {"status": "ok", "entries": len(result.entries)}
+                if hasattr(result, "entries")
+                else {"status": "error", "error": str(result)}
+            )
+            for channel, result in results.items()
+        }
+
+    @app.post("/api/channels/{channel}/control", dependencies=[Depends(require_auth)])
+    async def control(channel: str, command: ControlInput):
+        require_channel(channel)
+        if command.action not in {"start", "stop", "restart"}:
+            raise HTTPException(422, "action must be start, stop or restart")
+        if command.action == "start":
+            await supervisor.start(channel)
+        elif command.action == "stop":
+            await supervisor.stop(channel)
+        else:
+            await supervisor.restart(channel)
+        return supervisor.status(channel)
+
+    @app.get("/api/channels/{channel}/now", dependencies=[Depends(require_auth)])
+    def now_playing(channel: str):
+        require_channel(channel)
+        now = datetime.now(ZoneInfo(settings.timezone))
+        program = repo.latest_program(channel, now)
+        if not program or not program.entries:
+            return {"current": None, "next": None}
+        try:
+            current, _ = locate_entry(program, now)
+        except LookupError:
+            current, _ = locate_cyclic(program, now)
+        index = program.entries.index(current)
+        following = program.entries[(index + 1) % len(program.entries)]
+        return {
+            "current": {"title": current.title, "item_id": current.item_id},
+            "next": {"title": following.title, "item_id": following.item_id},
+        }
+
+    return app

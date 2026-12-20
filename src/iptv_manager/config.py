@@ -1,0 +1,24 @@
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="IPTV_", env_file=".env", extra="ignore"
+    )
+
+    admin_user: str = "admin"
+    admin_password: str = "change-me"
+    data_dir: Path = Path("/data")
+    media_dir: Path = Path("/media")
+    timezone: str = "Europe/Saratov"
+    encoder: Literal["qsv", "software"] = "qsv"
+    tvh_admin_url: str = "http://tvheadend:9981"
+    tvh_stream_url: str = "http://localhost:9982"
+    tvh_xmltv_socket: str = "/tvh/epggrab/xmltv.sock"
+    cookie_file: Path | None = None
+    min_free_bytes: int = Field(default=5 * 1024**3, ge=0)
+    stall_timeout: float = Field(default=15, gt=0)
