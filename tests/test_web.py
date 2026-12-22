@@ -23,7 +23,7 @@ def client(repo, tmp_path):
         admin_password="secret",
         data_dir=tmp_path,
         tvh_admin_url="http://tvh:9981",
-        tvh_stream_url="http://nas:9982",
+        tvh_stream_url="http://nas:9981",
     )
     supervisor = Mock()
     supervisor.status.side_effect = lambda channel: {
@@ -108,6 +108,30 @@ def test_media_queue_and_exclusion(repo, tmp_path):
     assert [item["id"] for item in api.get("/api/channels/my/media", headers=auth()).json()] == ["b", "a"]
     assert api.post("/api/media/b/status", json={"status": "excluded"}, headers=auth()).status_code == 200
     assert [item["id"] for item in api.get("/api/channels/my/media", headers=auth()).json()] == ["a"]
+
+
+def test_shared_video_has_independent_queue_and_exclusions(repo, tmp_path):
+    from iptv_manager.domain import MediaItem
+
+    api = client(repo, tmp_path)
+    for item_id in ("a", "b"):
+        repo.upsert_media(MediaItem(item_id, "my", item_id, tmp_path / item_id, 60, "local"))
+        assert api.post(f"/api/channels/kids/media/{item_id}", headers=auth()).is_success
+
+    def queue(channel):
+        return [item["id"] for item in api.get(f"/api/channels/{channel}/media", headers=auth()).json()]
+
+    assert api.post("/api/channels/kids/queue", json={"item_ids": ["b", "a"]}, headers=auth()).is_success
+    assert queue("kids") == ["b", "a"]
+    assert queue("my") == ["a", "b"]
+    assert api.post("/api/media/b/status", json={"status": "excluded"}, headers=auth()).status_code == 422
+    status_url = "/api/channels/kids/media/b/status"
+    assert api.post(status_url, json={"status": "excluded"}, headers=auth()).is_success
+    assert api.post("/api/channels/kids/media/b", headers=auth()).json()["status"] == "excluded"
+    assert queue("kids") == ["a"]
+    assert queue("my") == ["a", "b"]
+    assert api.post(status_url, json={"status": "ready"}, headers=auth()).is_success
+    assert queue("kids") == ["b", "a"]
 
 
 def test_rejects_unknown_channel_control(repo, tmp_path):

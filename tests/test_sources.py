@@ -216,3 +216,24 @@ def test_valid_download_is_saved_and_attempt_marker_removed(tmp_path):
     assert saved.status == "ready"
     assert saved.has_audio is True
     assert not marker.exists()
+
+
+def test_two_channels_share_one_download_even_after_exclusion(repo, tmp_path):
+    video = SourceVideo("https://youtu.be/shared", "Shared", "youtube")
+    file = tmp_path / "shared.mp4"
+    file.touch()
+    gateway = Mock()
+    gateway.discover.return_value = [video]
+    gateway.download.return_value = MediaItem("shared", "my", "Shared", file, 0, "youtube", video.url)
+    validator = Mock()
+    validator.validate.return_value = MediaInfo(60, 100, True)
+    service = DownloadService(repo, gateway, validator, tmp_path / "quarantine")
+    service.ingest(SourceSpec(None, "my", "youtube_video", video.url))
+    repo.set_media_status("shared", "excluded", "my")
+    for channel in ("kids", "my", "kids"):
+        service.ingest(SourceSpec(None, channel, "youtube_video", video.url))
+
+    gateway.download.assert_called_once()
+    validator.validate.assert_called_once()
+    assert [item.path for item in repo.list_ready_media("kids")] == [file]
+    assert repo.list_ready_media("my") == []

@@ -6,7 +6,7 @@ services:
       IPTV_ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
       IPTV_TIMEZONE: ${TZ:-Europe/Saratov}
       IPTV_ENCODER: ${IPTV_ENCODER:-qsv}
-      IPTV_TVH_STREAM_URL: http://${LAN_IP:?Set LAN_IP}:9982
+      IPTV_TVH_STREAM_URL: http://${LAN_IP:?Set LAN_IP}:9981
       IPTV_COOKIE_FILE: ${IPTV_COOKIE_FILE:-}
       TZ: ${TZ:-Europe/Saratov}
     volumes:
@@ -32,6 +32,7 @@ services:
       retries: 3
   tvheadend:
     image: ghcr.io/tvheadend/tvheadend:latest
+    command: ["-c", "/var/lib/tvheadend"]
     environment:
       TZ: ${TZ:-Europe/Saratov}
     volumes:
@@ -46,7 +47,7 @@ services:
     security_opt: [no-new-privileges:true]
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-O", "-", "-q", "http://localhost:9981/ping"]
+      test: ["CMD", "wget", "-O", "-", "-q", "http://127.0.0.1:9981/ping"]
       interval: 30s
       timeout: 5s
       retries: 3

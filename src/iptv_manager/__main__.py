@@ -48,7 +48,7 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
         local_url = str(settings.media_dir / CHANNEL_NAMES[key])
         if not any(
             source.kind == "local" and source.url == local_url
-            for source in repo.list_sources(key)
+            for source in repo.list_sources(key, enabled_only=False)
         ):
             repo.add_source(SourceSpec(None, key, "local", local_url, True, 0))
 

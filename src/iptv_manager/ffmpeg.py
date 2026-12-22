@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from iptv_manager.domain import ScheduleEntry
@@ -32,11 +33,12 @@ class FFmpegCommandBuilder:
         if encoder == "qsv":
             video = [
                 "-vf",
-                "hwupload=extra_hw_frames=64,"
-                "scale_qsv=w='min(iw,1920)':h='min(ih,1080)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+                f"{scale},format=nv12,hwupload=extra_hw_frames=64",
                 "-c:v",
                 "h264_qsv",
-                "-global_quality",
+                # The low-power QSV encoder on Jasper Lake (N5095) rejects
+                # ICQ/VBR; constant quantizer is supported by that runtime.
+                "-q:v",
                 "23",
                 "-preset",
                 "medium",
@@ -94,12 +96,15 @@ class FFmpegCommandBuilder:
             raise ValueError("encoder must be qsv or software")
         if encoder == "qsv":
             hardware = self._qsv_input_options()
-            upload = ",hwupload=extra_hw_frames=64"
-            video = ["-c:v", "h264_qsv", "-global_quality", "23"]
+            upload = ",format=nv12,hwupload=extra_hw_frames=64"
+            video = ["-c:v", "h264_qsv", "-q:v", "23"]
         else:
             hardware = []
             upload = ""
             video = ["-c:v", "libx264", "-crf", "23", "-preset", "veryfast"]
+        font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        if os.name == "nt":
+            font = (Path(os.environ["SystemRoot"]) / "Fonts" / "arial.ttf").as_posix().replace(":", "\\:")
         return [
             "ffmpeg",
             "-hide_banner",
@@ -116,7 +121,7 @@ class FFmpegCommandBuilder:
             "-i",
             "anullsrc=channel_layout=stereo:sample_rate=48000",
             "-vf",
-            f"drawtext=text='{channel}: no valid content':fontcolor=white:fontsize=42:x=(w-text_w)/2:y=(h-text_h)/2{upload}",
+            f"drawtext=fontfile='{font}':text='{channel} - no valid content':fontcolor=white:fontsize=42:x=(w-text_w)/2:y=(h-text_h)/2{upload}",
             *video,
             "-c:a",
             "aac",

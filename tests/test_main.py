@@ -29,7 +29,7 @@ async def test_main_starts_three_workers_and_cleans_up(monkeypatch, tmp_path):
         encoder="software",
         stall_timeout=15,
         tvh_admin_url="http://tvh:9981",
-        tvh_stream_url="http://nas:9982",
+        tvh_stream_url="http://nas:9981",
     )
     repo = Mock()
     repo.list_sources.return_value = [SimpleNamespace(kind="local", url=str(settings.media_dir / "My"))]

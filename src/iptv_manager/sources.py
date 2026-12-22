@@ -144,9 +144,10 @@ class DownloadService:
             existing = self.repo.media_by_source_url(video.url)
             if (
                 existing
-                and existing.status == "ready"
-                and existing.path.exists()
+                and existing.status in {"ready", "excluded"}
+                and existing.path.is_file()
             ):
+                self.repo.attach_media(source.channel, existing.id)
                 continue
 
             item = self.gateway.download(video, source.channel, position)

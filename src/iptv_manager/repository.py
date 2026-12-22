@@ -21,17 +21,21 @@ CREATE TABLE IF NOT EXISTS sources(
     enabled INTEGER NOT NULL,
     position INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS media(
+CREATE TABLE IF NOT EXISTS media_assets(
     id TEXT PRIMARY KEY,
-    channel TEXT NOT NULL,
     title TEXT NOT NULL,
     path TEXT NOT NULL,
     duration REAL NOT NULL,
     origin TEXT NOT NULL,
     source_url TEXT UNIQUE,
-    has_audio INTEGER NOT NULL,
+    has_audio INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS channel_media(
+    channel TEXT NOT NULL REFERENCES channels(key),
+    id TEXT NOT NULL REFERENCES media_assets(id),
     status TEXT NOT NULL,
-    position INTEGER NOT NULL
+    position INTEGER NOT NULL,
+    PRIMARY KEY(channel, id)
 );
 CREATE TABLE IF NOT EXISTS programs(
     channel TEXT NOT NULL,
@@ -56,6 +60,7 @@ class Repository:
     @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path)
+        db.execute("PRAGMA foreign_keys=ON")
         db.row_factory = sqlite3.Row
         try:
             yield db
@@ -67,10 +72,18 @@ class Repository:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.executescript(SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
             db.executemany(
                 "INSERT OR IGNORE INTO channels VALUES (?, ?, ?)",
                 [("my", "My", 1), ("kids", "Kids", 2), ("relax", "Relax", 3)],
             )
+
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media'").fetchone():
+                db.execute("""INSERT INTO media_assets
+                    SELECT id,title,path,duration,origin,source_url,has_audio FROM media""")
+                db.execute("""INSERT INTO channel_media
+                    SELECT channel,id,status,position FROM media""")
+                db.execute("DROP TABLE media")
 
     def list_channels(self) -> list[Channel]:
         with self.connect() as db:
@@ -127,55 +140,73 @@ class Repository:
     def upsert_media(self, item: MediaItem):
         with self.connect() as db:
             db.execute(
-                """INSERT INTO media VALUES (?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(id) DO UPDATE SET
-                    title=excluded.title,
-                    path=excluded.path,
-                    duration=excluded.duration,
-                    has_audio=excluded.has_audio,
-                    status=excluded.status
-                """,
-                (
-                    item.id,
-                    item.channel,
-                    item.title,
-                    str(item.path),
-                    item.duration,
-                    item.origin,
-                    item.source_url,
-                    int(item.has_audio),
-                    item.status,
-                    item.position,
-                ),
+                """INSERT INTO media_assets VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET title=excluded.title, path=excluded.path,
+                    duration=excluded.duration, has_audio=excluded.has_audio""",
+                (item.id, item.title, str(item.path), item.duration, item.origin,
+                 item.source_url, int(item.has_audio)),
             )
+            self._enqueue(db, item.channel, item.id, item.status, item.position)
+
+    @staticmethod
+    def _enqueue(db, channel, item_id, status, position=0):
+        db.execute(
+            """INSERT INTO channel_media(channel,id,status,position)
+               SELECT ?,?,?,max(?,coalesce(max(position)+1,0)) FROM channel_media WHERE channel=?
+               ON CONFLICT(channel,id) DO UPDATE SET status=excluded.status
+               WHERE channel_media.status='error'""",
+            (channel, item_id, status, position, channel),
+        )
+
+    def attach_media(self, channel: str, item_id: str) -> str:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM media_assets WHERE id=?", (item_id,)).fetchone():
+                raise KeyError(item_id)
+            self._enqueue(db, channel, item_id, "ready")
+            return db.execute("SELECT status FROM channel_media WHERE channel=? AND id=?",
+                              (channel, item_id)).fetchone()["status"]
 
     def media_by_source_url(self, url: str) -> MediaItem | None:
         with self.connect() as db:
             row = db.execute(
-                "SELECT * FROM media WHERE source_url=?", (url,)
+                """SELECT * FROM media_assets JOIN channel_media USING(id) WHERE source_url=?
+                   ORDER BY status='error', status='ready' DESC LIMIT 1""", (url,)
             ).fetchone()
             return self._media(row) if row else None
 
-    def list_ready_media(self, channel: str) -> list[MediaItem]:
+    def list_ready_media(self, channel: str, include_excluded: bool = False) -> list[MediaItem]:
         with self.connect() as db:
             rows = db.execute(
-                "SELECT * FROM media WHERE channel=? AND status='ready' ORDER BY position,id",
-                (channel,),
+                """SELECT * FROM media_assets JOIN channel_media USING(id) WHERE channel=?
+                   AND (status='ready' OR (? AND status='excluded')) ORDER BY position,id""",
+                (channel, include_excluded),
             )
             return [self._media(row) for row in rows]
 
     def reorder_media(self, channel: str, item_ids: list[str]):
         with self.connect() as db:
             db.executemany(
-                "UPDATE media SET position=? WHERE channel=? AND id=?",
+                "UPDATE channel_media SET position=? WHERE channel=? AND id=?",
                 [(index, channel, item_id) for index, item_id in enumerate(item_ids)],
             )
 
-    def set_media_status(self, item_id: str, status: str):
+    def set_media_status(self, item_id: str, status: str, channel: str | None = None):
         if status not in {"ready", "excluded", "error"}:
             raise ValueError("invalid media status")
         with self.connect() as db:
-            db.execute("UPDATE media SET status=? WHERE id=?", (status, item_id))
+            db.execute("BEGIN IMMEDIATE")
+            if channel is None:
+                rows = db.execute("SELECT channel FROM channel_media WHERE id=?", (item_id,)).fetchall()
+                if not rows:
+                    raise KeyError(item_id)
+                if len(rows) > 1:
+                    raise ValueError("Specify the channel for a shared video")
+                channel = rows[0]["channel"]
+            updated = db.execute("UPDATE channel_media SET status=? WHERE channel=? AND id=?",
+                                 (status, channel, item_id))
+            if not updated.rowcount:
+                raise KeyError(item_id)
 
     @staticmethod
     def _media(row: sqlite3.Row) -> MediaItem:

@@ -56,6 +56,7 @@ def test_queue_reordering_and_exclusion(repo):
     assert [item.id for item in repo.list_ready_media("my")] == ["b", "a"]
 
     repo.set_media_status("b", "excluded")
+    repo.upsert_media(second)  # A later scan rediscovers the same file.
     assert [item.id for item in repo.list_ready_media("my")] == ["a"]
     with pytest.raises(ValueError, match="invalid media status"):
         repo.set_media_status("a", "deleted")
@@ -84,3 +85,23 @@ def test_events_are_filtered_and_limited(repo):
     assert events[0]["message"] == "My ready"
     assert events[0]["kind"] == "prepare_success"
     assert len(repo.list_events(limit=1)) == 1
+
+
+def test_migration_preserves_old_queue_and_exclusion(tmp_path):
+    from iptv_manager.repository import Repository
+
+    repo = Repository(tmp_path / "old.db")
+    with repo.connect() as db:
+        db.execute("""CREATE TABLE media(id TEXT PRIMARY KEY,channel TEXT,title TEXT,path TEXT,
+                      duration REAL,origin TEXT,source_url TEXT UNIQUE,has_audio INTEGER,status TEXT,position INTEGER)""")
+        db.executemany("INSERT INTO media VALUES (?,?,?,?,?,?,?,?,?,?)", [
+            ("old", "my", "Old", "/old", 20, "youtube", "old-url", 1, "excluded", 7),
+            ("other", "my", "Other", "/other", 30, "local", None, 1, "ready", 2),
+        ])
+    repo.init_schema()
+    repo.init_schema()
+    assert [(i.id, i.status, i.position) for i in repo.list_ready_media("my", True)] == [
+        ("other", "ready", 2), ("old", "excluded", 7),
+    ]
+    repo.attach_media("kids", "old")
+    assert repo.list_ready_media("kids")[0].path == Path("/old")

@@ -158,8 +158,10 @@ def test_concurrent_preparation_is_rejected(tmp_path):
     first.start()
     assert entered.wait(timeout=1)
     try:
-        with pytest.raises(RuntimeError, match="already running"):
+        with pytest.raises(RuntimeError, match="уже выполняется"):
             preparation.prepare_channel("my", START)
+        with pytest.raises(RuntimeError, match="уже выполняется"):
+            preparation.prepare_all(START)
     finally:
         release.set()
         first.join(timeout=2)

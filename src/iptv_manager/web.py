@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
 
+from iptv_manager.preparation import PreparationBusy
 from iptv_manager.domain import SourceKind, SourceSpec
 from iptv_manager.scheduling import locate_cyclic, locate_entry
 from iptv_manager.tvheadend import CHANNELS, render_input_playlist
@@ -117,17 +118,28 @@ def create_app(settings, repo, supervisor, hub, preparation):
         return {"id": source_id, "deleted": True}
 
     @app.get("/api/channels/{channel}/media", dependencies=[Depends(require_auth)])
-    def media(channel: str):
+    def media(channel: str, include_excluded: bool = False):
         require_channel(channel)
         return [
             item.__dict__ | {"path": str(item.path)}
-            for item in repo.list_ready_media(channel)
+            for item in repo.list_ready_media(channel, include_excluded)
         ]
 
-    @app.post("/api/media/{item_id}/status", dependencies=[Depends(require_auth)])
-    def media_status(item_id: str, command: MediaStatusInput):
+    @app.post("/api/channels/{channel}/media/{item_id}", dependencies=[Depends(require_auth)])
+    def attach_media(channel: str, item_id: str):
+        require_channel(channel)
         try:
-            repo.set_media_status(item_id, command.status)
+            return {"status": repo.attach_media(channel, item_id)}
+        except KeyError:
+            raise HTTPException(404, "Unknown media item")
+
+    @app.post("/api/channels/{channel}/media/{item_id}/status", dependencies=[Depends(require_auth)])
+    @app.post("/api/media/{item_id}/status", dependencies=[Depends(require_auth)])
+    def media_status(item_id: str, command: MediaStatusInput, channel: str = None):
+        try:
+            repo.set_media_status(item_id, command.status, channel)
+        except KeyError:
+            raise HTTPException(404, "Unknown channel media item")
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         return {"id": item_id, "status": command.status}
@@ -168,7 +180,10 @@ def create_app(settings, repo, supervisor, hub, preparation):
         next_start = now.replace(hour=6, minute=0, second=0, microsecond=0)
         if next_start <= now:
             next_start += timedelta(days=1)
-        results = await asyncio.to_thread(preparation.prepare_all, next_start)
+        try:
+            results = await asyncio.to_thread(preparation.prepare_all, next_start)
+        except PreparationBusy as error:
+            raise HTTPException(409, str(error)) from error
         return {
             channel: (
                 {"status": "ok", "entries": len(result.entries)}
@@ -222,7 +237,7 @@ def create_app(settings, repo, supervisor, hub, preparation):
         return templates.TemplateResponse(
             request,
             "dashboard.html",
-            {"playlist_url": f"{settings.tvh_stream_url.rstrip('/')}/playlist"},
+            {"timezone": settings.timezone, "playlist_url": f"{settings.tvh_stream_url.rstrip('/')}/playlist"},
         )
 
     return app

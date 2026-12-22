@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -26,6 +28,16 @@ def test_qsv_command_writes_realtime_h264_aac_mpegts_to_stdout(tmp_path):
     assert "-re" in command
     assert "aac" in command
     assert "mpegts" in command
+    assert "-q:v" in command
+    assert "-global_quality" not in command
+
+
+def test_qsv_slate_uses_supported_constant_quantizer():
+    command = FFmpegCommandBuilder().slate("Kids", "qsv")
+
+    assert "h264_qsv" in command
+    assert "-q:v" in command
+    assert "-global_quality" not in command
 
 
 def test_software_fallback_is_explicit(tmp_path):
@@ -48,3 +60,11 @@ def test_slate_is_finite_and_has_audio():
     assert "anullsrc=channel_layout=stereo:sample_rate=48000" in command
     assert command[-1] == "pipe:1"
     assert command[command.index("-t") + 1] == "300"
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is unavailable")
+def test_slate_produces_transport_stream():
+    command = FFmpegCommandBuilder().slate("kids", "software")
+    command[command.index("-t") + 1] = "0.5"
+    output = subprocess.run(command, capture_output=True, timeout=15, check=True).stdout
+    assert len(output) >= 188 * 3
+    assert all(output[offset] == 0x47 for offset in range(0, len(output), 188))

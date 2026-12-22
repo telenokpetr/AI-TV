@@ -16,14 +16,14 @@ def test_input_playlist_has_three_numbered_channels():
 
 
 def test_client_endpoints():
-    client = TvheadendClient("http://192.168.1.10:9981", "http://192.168.1.10:9982")
+    client = TvheadendClient("http://192.168.1.10:9981", "http://192.168.1.10:9981")
 
     assert client.health_url == "http://192.168.1.10:9981/ping"
-    assert client.playlist_url() == "http://192.168.1.10:9982/playlist"
+    assert client.playlist_url() == "http://192.168.1.10:9981/playlist"
 
 
 def test_health_accepts_only_pong(monkeypatch):
-    client = TvheadendClient("http://tvh:9981", "http://nas:9982")
+    client = TvheadendClient("http://tvh:9981", "http://nas:9981")
     monkeypatch.setattr(
         "iptv_manager.tvheadend.httpx.get",
         lambda url, timeout: SimpleNamespace(status_code=200, text="PONG"),
@@ -38,7 +38,7 @@ def test_health_accepts_only_pong(monkeypatch):
 
 
 def test_health_returns_false_when_tvheadend_is_unreachable(monkeypatch):
-    client = TvheadendClient("http://tvh:9981", "http://nas:9982")
+    client = TvheadendClient("http://tvh:9981", "http://nas:9981")
 
     def unavailable(url, timeout):
         raise httpx.ConnectError("unavailable")

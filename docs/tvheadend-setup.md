@@ -7,6 +7,6 @@
 3. Когда появятся три службы, откройте **Configuration → DVB Inputs → Services → Map Services → Map All** и выполните сопоставление. Проверьте имена и номера: `1 / My`, `2 / Kids`, `3 / Relax`.
 4. Откройте **Configuration → Channel / EPG → EPG Grabber Modules** и включите **External XMLTV**. Сокет Tvheadend — `/var/lib/tvheadend/epggrab/xmltv.sock`; общий том делает его доступным контроллеру как `/tvh/epggrab/xmltv.sock`.
 5. Если программа передач не сопоставилась автоматически, свяжите XMLTV ID `my`, `kids` и `relax` с одноимёнными каналами Tvheadend.
-6. В IPTV-плеере Android TV откройте `http://NAS_IP:9982/playlist` и проверьте все три канала. Если плеер запрашивает авторизацию, используйте созданного пользователя для просмотра.
+6. В IPTV-плеере Android TV откройте `http://NAS_IP:9981/playlist` и проверьте все три канала. Если плеер запрашивает авторизацию, используйте созданного пользователя для просмотра.
 
-Внутренние потоки контроллера — `http://controller:8000/streams/my`, `/streams/kids` и `/streams/relax`. Они предназначены для Tvheadend; клиенты сети используют итоговый плейлист Tvheadend на порту 9982.
+Внутренние потоки контроллера — `http://controller:8000/streams/my`, `/streams/kids` и `/streams/relax`. Они предназначены для Tvheadend; клиенты сети используют итоговый плейлист Tvheadend на порту 9981.

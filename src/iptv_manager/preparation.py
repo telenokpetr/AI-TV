@@ -1,5 +1,6 @@
 import shutil
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -8,6 +9,10 @@ from apscheduler.triggers.cron import CronTrigger
 
 from iptv_manager.media import ensure_audio_track
 from iptv_manager.scheduling import advance_queue, build_program
+
+
+class PreparationBusy(RuntimeError):
+    pass
 
 
 class PreparationService:
@@ -28,11 +33,22 @@ class PreparationService:
         self.normalized_dir = normalized_dir
         self.min_free_bytes = min_free_bytes
         self.epg_socket = epg_socket
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+
+    @contextmanager
+    def _exclusive(self):
+        if not self._lock.acquire(blocking=False):
+            raise PreparationBusy("Подготовка уже выполняется")
+        try:
+            yield
+        finally:
+            self._lock.release()
 
     def prepare_channel(self, channel: str, now: datetime):
-        if not self._lock.acquire(blocking=False):
-            raise RuntimeError("preparation is already running")
+        with self._exclusive():
+            return self._prepare_channel(channel, now)
+
+    def _prepare_channel(self, channel: str, now: datetime):
         try:
             self.normalized_dir.mkdir(parents=True, exist_ok=True)
             if shutil.disk_usage(self.normalized_dir).free < self.min_free_bytes:
@@ -75,10 +91,12 @@ class PreparationService:
         except Exception as error:
             self.repo.record_event(channel, "prepare_error", str(error))
             raise
-        finally:
-            self._lock.release()
 
     def prepare_all(self, now: datetime):
+        with self._exclusive():
+            return self._prepare_all(now)
+
+    def _prepare_all(self, now: datetime):
         result = {}
         for channel in self.repo.list_channels():
             try:

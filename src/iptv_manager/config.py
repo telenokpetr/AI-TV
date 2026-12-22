@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     timezone: str = "Europe/Saratov"
     encoder: Literal["qsv", "software"] = "qsv"
     tvh_admin_url: str = "http://tvheadend:9981"
-    tvh_stream_url: str = "http://localhost:9982"
+    tvh_stream_url: str = "http://localhost:9981"
     tvh_xmltv_socket: str = "/tvh/epggrab/xmltv.sock"
     cookie_file: Path | None = None
     min_free_bytes: int = Field(default=5 * 1024**3, ge=0)

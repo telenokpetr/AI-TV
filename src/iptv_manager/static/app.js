@@ -1,5 +1,6 @@
 let channel = "my";
-let refreshing = false;
+let generation = 0;
+let loading = false;
 let toastTimer;
 const channelNames = { my: "My", kids: "Kids", relax: "Relax" };
 const sourceNames = {
@@ -77,7 +78,17 @@ function renderStream(status) {
   state.replaceChildren(dot, label);
   document.querySelector('[data-control="start"]').disabled = status.running && !status.stopped;
   document.querySelector('[data-control="stop"]').disabled = status.stopped;
-  document.querySelector("#status").textContent = JSON.stringify(status, null, 2);
+  const stats = document.querySelector("#status");
+  stats.replaceChildren();
+  const details = [["PID", status.running ? status.pid : "—"], ["Передано", formatBytes(status.bytes_sent)]];
+  if (status.last_error) details.push(["Ошибка", status.last_error]);
+  for (const [name, value] of details) {
+    const term = document.createElement("dt");
+    term.textContent = name;
+    const description = document.createElement("dd");
+    description.textContent = value;
+    stats.append(term, description);
+  }
 }
 
 function renderSources(sources) {
@@ -120,7 +131,29 @@ function renderSources(sources) {
   });
 }
 
-function renderMedia(media) {
+async function changeMediaStatus(item, status) {
+  return api(`/api/channels/${item.channel}/media/${item.id}/status`, {
+    method: "POST", body: JSON.stringify({ status }),
+  });
+}
+
+function renderMedia(items) {
+  const media = items.filter(item => item.status === "ready");
+  const excluded = items.filter(item => item.status === "excluded");
+  const details = document.querySelector("#excluded");
+  details.hidden = excluded.length === 0;
+  details.querySelector("summary").textContent = `Исключённые ролики (${excluded.length})`;
+  const excludedList = details.querySelector(".rows");
+  excludedList.replaceChildren();
+  for (const item of excluded) {
+    const row = document.createElement("div");
+    row.className = "row";
+    const title = document.createElement("span");
+    title.className = "row-title";
+    title.textContent = item.title;
+    row.append(title, actionButton("Вернуть в очередь", () => changeMediaStatus(item, "ready")));
+    excludedList.append(row);
+  }
   const root = document.querySelector("#media");
   document.querySelector("#media-count").textContent = String(media.length);
   root.replaceChildren();
@@ -153,9 +186,24 @@ function renderMedia(media) {
     up.disabled = index === 0;
     const down = actionButton("Ниже", () => move(index + 1));
     down.disabled = index === media.length - 1;
-    actions.append(up, down, actionButton("Исключить", async () => {
+    const share = document.createElement("select");
+    share.setAttribute("aria-label", `Добавить «${item.title}» в другой канал`);
+    share.add(new Option("Добавить в канал…", ""));
+    for (const [key, name] of Object.entries(channelNames)) {
+      if (key !== item.channel) share.add(new Option(name, key));
+    }
+    share.addEventListener("change", () => {
+      const target = share.value;
+      if (!target) return;
+      share.value = "";
+      perform(async () => {
+        const result = await api(`/api/channels/${target}/media/${item.id}`, { method: "POST" });
+        toast(result.status === "excluded" ? `Ролик в исключениях канала ${channelNames[target]}` : `Ролик в очереди канала ${channelNames[target]}`);
+      });
+    });
+    actions.append(up, down, share, actionButton("Исключить", async () => {
       if (!window.confirm(`Исключить «${item.title}» из следующей программы?`)) return;
-      await api(`/api/media/${item.id}/status`, { method: "POST", body: JSON.stringify({ status: "excluded" }) });
+      await changeMediaStatus(item, "excluded");
       toast("Ролик исключён из очереди");
     }, "danger"));
     row.append(content, actions);
@@ -188,26 +236,33 @@ function renderSystem(system) {
 }
 
 async function refresh() {
-  if (refreshing) return;
-  refreshing = true;
+  const request = ++generation;
+  loading = true;
   try {
     const [now, statuses, sources, media, system] = await Promise.all([
       api(`/api/channels/${channel}/now`),
       api("/api/status"),
       api(`/api/channels/${channel}/sources`),
-      api(`/api/channels/${channel}/media`),
+      api(`/api/channels/${channel}/media?include_excluded=true`),
       api("/api/system"),
     ]);
+    if (request !== generation) return;
     document.querySelector("#now-title").textContent = now.current ? now.current.title : "Нет программы";
     document.querySelector("#next-title").textContent = now.next ? `Далее: ${now.next.title}` : "Добавьте источник и подготовьте суточную программу";
     renderStream(statuses[channel]);
     renderSources(sources);
     renderMedia(media);
     renderSystem(system);
+    document.querySelector("#console").hidden = false;
+    document.querySelector("#load-status").hidden = true;
   } catch (error) {
+    if (request !== generation) return;
+    if (document.querySelector("#console").hidden) {
+      document.querySelector("#load-status").textContent = "Не удалось загрузить канал. Повтор через 10 секунд.";
+    }
     toast(error.message, true);
   } finally {
-    refreshing = false;
+    if (request === generation) loading = false;
   }
 }
 
@@ -220,9 +275,11 @@ document.querySelectorAll("[data-channel]").forEach((button) => {
       item.classList.toggle("active", active);
       item.setAttribute("aria-pressed", String(active));
     });
-    const consoleElement = document.querySelector("#console");
-    consoleElement.classList.add("switching");
-    setTimeout(() => consoleElement.classList.remove("switching"), 140);
+    document.querySelector("#console").hidden = true;
+    const message = document.querySelector("#load-status");
+    message.textContent = `Загрузка канала ${channelNames[channel]}…`;
+    message.hidden = false;
+    updatePlaceholder();
     refresh();
   });
 });
@@ -230,25 +287,31 @@ document.querySelectorAll("[data-channel]").forEach((button) => {
 document.querySelector("#source-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.target;
+  const targetChannel = channel;
   const submit = form.querySelector('button[type="submit"]');
   submit.disabled = true;
   perform(async () => {
     const data = Object.fromEntries(new FormData(form));
     await api(`/api/channels/${channel}/sources`, { method: "POST", body: JSON.stringify(data) });
-    form.reset();
-    toast(`Источник добавлен на канал ${channelNames[channel]}`);
+    if (channel === targetChannel) {
+      form.reset();
+      updatePlaceholder();
+    }
+    toast(`Источник добавлен на канал ${channelNames[targetChannel]}`);
   }).finally(() => { submit.disabled = false; });
 });
 
-document.querySelector('#source-form select[name="kind"]').addEventListener("change", (event) => {
+function updatePlaceholder() {
   const input = document.querySelector('#source-form input[name="url"]');
-  input.placeholder = event.target.value === "local" ? `/media/${channelNames[channel]}` : "https://…";
-});
+  input.placeholder = document.querySelector('#source-form select[name="kind"]').value === "local" ? `/media/${channelNames[channel]}` : "https://…";
+}
+document.querySelector('#source-form select[name="kind"]').addEventListener("change", updatePlaceholder);
 
 document.querySelectorAll("[data-control]").forEach((button) => {
   button.addEventListener("click", () => perform(async () => {
-    await api(`/api/channels/${channel}/control`, { method: "POST", body: JSON.stringify({ action: button.dataset.control }) });
-    toast(`Команда «${button.textContent}» выполнена для ${channelNames[channel]}`);
+    const targetChannel = channel;
+    await api(`/api/channels/${targetChannel}/control`, { method: "POST", body: JSON.stringify({ action: button.dataset.control }) });
+    toast(`Команда «${button.textContent}» выполнена для ${channelNames[targetChannel]}`);
   }));
 });
 
@@ -268,4 +331,4 @@ document.querySelector('[data-action="prepare"]').addEventListener("click", (eve
 });
 
 refresh();
-setInterval(() => { if (!document.hidden) refresh(); }, 10000);
+setInterval(() => { if (!document.hidden && !loading) refresh(); }, 10000);

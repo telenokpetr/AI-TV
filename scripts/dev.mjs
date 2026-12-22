@@ -14,7 +14,7 @@ const env = {
   IPTV_DATA_DIR: process.env.IPTV_DATA_DIR || path.join(root, "data", "dev"),
   IPTV_MEDIA_DIR: process.env.IPTV_MEDIA_DIR || path.join(root, "samples", "media"),
   IPTV_ENCODER: process.env.IPTV_ENCODER || "software",
-  IPTV_TVH_STREAM_URL: process.env.IPTV_TVH_STREAM_URL || "http://127.0.0.1:9982",
+  IPTV_TVH_STREAM_URL: process.env.IPTV_TVH_STREAM_URL || "http://127.0.0.1:9981",
 };
 const child = spawn(python, ["-m", "iptv_manager", ...process.argv.slice(2)], {
   cwd: root,
