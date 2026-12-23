@@ -210,14 +210,24 @@ def create_app(settings, repo, supervisor, hub, preparation):
                  "vk_video": {"vk.com","www.vk.com","m.vk.com","vkvideo.ru","www.vkvideo.ru"}}
         if source.kind not in hosts or url.scheme not in {"http","https"} or url.hostname not in hosts[source.kind] or url.username:
             raise HTTPException(422, "Добавьте ссылку на отдельный ролик YouTube или VK")
+
+        def download_and_prepare():
+            ids = preparation.download_one(SourceSpec(None, channel, source.kind, source.url))
+            now = datetime.now(ZoneInfo(settings.timezone))
+            next_start = now.replace(hour=6, minute=0, second=0, microsecond=0)
+            if next_start <= now:
+                next_start += timedelta(days=1)
+            programs = preparation.prepare_cached(next_start)
+            result = programs[channel]
+            return {"downloaded": len(ids), "program_ready": not isinstance(result, Exception),
+                    "program_error": str(result) if isinstance(result, Exception) else None}
         try:
-            ids = await asyncio.to_thread(preparation.download_one,
-                SourceSpec(None, channel, source.kind, source.url))
+            result = await asyncio.to_thread(download_and_prepare)
         except PreparationBusy as error:
             raise HTTPException(409, str(error)) from error
         except Exception as error:
             raise HTTPException(502, str(error)) from error
-        return {"downloaded": len(ids)}
+        return result
 
     @app.post("/api/jobs/prepare-cached", dependencies=[Depends(require_auth)])
     async def prepare_cached():

@@ -14,6 +14,18 @@ def test_channels_are_seeded(repo):
     ]
 
 
+def test_download_monitor_recovers_after_restart(repo, tmp_path):
+    repo.update_download("incomplete", "my", "youtube", "Interrupted", "downloading", 100, 200)
+    path = tmp_path / "ready.mp4"
+    path.write_bytes(b"validated cached file")
+    repo.upsert_media(MediaItem("ready", "my", "Ready", path, 60, "youtube"))
+    repo.update_download("video:my:ready", "my", "youtube", "Ready", "checking")
+    repo.seed_ready_downloads()
+    jobs = {job["id"]: job for job in repo.list_downloads("my")}
+    assert jobs["incomplete"]["state"] == "error"
+    assert jobs["video:my:ready"]["state"] == "ready"
+
+
 def test_source_and_ready_media_round_trip(repo):
     source = SourceSpec(
         None, "my", "youtube_video", "https://youtu.be/example", True, 0

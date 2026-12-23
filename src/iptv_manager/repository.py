@@ -268,9 +268,12 @@ class Repository:
 
     def seed_ready_downloads(self):
         with self.connect() as db:
+            db.execute("""UPDATE download_jobs SET state='error',speed=NULL,eta=NULL,
+                error='Загрузка прервана перезапуском. Повторите ссылку.'
+                WHERE provider IN ('youtube','vk') AND state IN ('starting','downloading','processing','checking')""")
             rows = db.execute("""SELECT a.*,c.channel FROM media_assets a JOIN channel_media c USING(id)
                 WHERE c.status='ready' AND a.origin IN ('youtube','vk')
-                AND NOT EXISTS (SELECT 1 FROM download_jobs d WHERE d.id='video:'||c.channel||':'||a.id)""").fetchall()
+                AND NOT EXISTS (SELECT 1 FROM download_jobs d WHERE d.id='video:'||c.channel||':'||a.id AND d.state='ready')""").fetchall()
         for row in rows:
             path = Path(row["path"])
             if path.is_file():

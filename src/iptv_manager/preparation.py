@@ -101,7 +101,7 @@ class PreparationService:
             if series_enabled:
                 paths = self.repo.episode_paths(channel)
                 episodes = [(paths[item.id], item) for item in ready if item.id in scanned_episodes]
-                videos = [item for item in ready if item.id not in paths and item.origin == "youtube"]
+                videos = [item for item in ready if item.id not in paths and item.origin in {"youtube", "vk"}]
                 previous = self.repo.latest_program(channel, now - timedelta(microseconds=1))
                 program = build_mixed_program(channel, episodes, videos, now, previous)
             else:

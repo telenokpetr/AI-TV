@@ -296,11 +296,10 @@ document.querySelector("#download-form").addEventListener("submit",event => {
   const values=Object.fromEntries(new FormData(form));
   button.disabled=true;
   perform(async () => {
-    await api(`/api/channels/${target}/downloads`, {method:"POST",body:JSON.stringify(values)});
+    const result = await api(`/api/channels/${target}/downloads`, {method:"POST",body:JSON.stringify(values)});
     form.reset();
     toast(`Ролик готов для ${channelNames[target]}`);
-    const results=await api("/api/jobs/prepare-cached",{method:"POST"});
-    if (results[target]?.status === "error") throw new Error(results[target].error);
+    if (!result.program_ready) throw new Error(result.program_error || "Программа ещё не подготовлена");
     await loadDownloads();
   }).finally(()=>{button.disabled=false;});
 });

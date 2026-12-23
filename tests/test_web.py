@@ -77,6 +77,16 @@ def test_imported_torrents_cannot_be_restarted_from_panel(repo, tmp_path):
     assert result.status_code == 409
 
 
+def test_video_download_prepares_program_on_server(repo, tmp_path):
+    api = client(repo, tmp_path)
+    api.app.preparation.download_one.return_value = ["video"]
+    api.app.preparation.prepare_cached.return_value = {"my": Mock(entries=[])}
+    response = api.post("/api/channels/my/downloads", headers=auth(),
+                        json={"kind": "youtube_video", "url": "https://youtu.be/example"})
+    assert response.status_code == 200 and response.json()["program_ready"]
+    api.app.preparation.prepare_cached.assert_called_once()
+
+
 def test_api_requires_password(repo, tmp_path):
     api = client(repo, tmp_path)
 
