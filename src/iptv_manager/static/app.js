@@ -6,7 +6,9 @@ const channelNames = { my: "My", kids: "Kids", relax: "Relax" };
 const sourceNames = {
   youtube_video: "YouTube · ролик",
   youtube_playlist: "YouTube · плейлист",
+  youtube_recommendations: "YouTube · рекомендации",
   youtube_channel: "YouTube · канал",
+  vk_community: "VK · видео паблика",
   vk_video: "VK Video · ролик",
   local: "Локальная папка",
 };
@@ -235,6 +237,75 @@ function renderSystem(system) {
   });
 }
 
+let releaseRequest = 0;
+async function loadReleases() {
+  const request = ++releaseRequest;
+  const target = channel;
+  const base = `/api/channels/${target}/releases`;
+  try {
+    const { topics, library } = await api(base);
+    if (request !== releaseRequest || target !== channel) return;
+    const available = document.querySelector("#release-list");
+    const shortlist = document.querySelector("#release-picks");
+    available.replaceChildren();
+    shortlist.replaceChildren();
+    const update = async (path, method) => {
+      await api(path, { method });
+      if (target === channel) await loadReleases();
+    };
+    for (const topic of topics) {
+      const row = document.createElement("div");
+      row.className = "release-row";
+      const link = document.createElement("a");
+      link.textContent = topic.title;
+      link.href = `https://rutracker.org/forum/viewtopic.php?t=${topic.id}`;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const info = document.createElement("small");
+      info.textContent = `${topic.kind} · ${new Date(topic.published).toLocaleDateString("ru-RU")}`;
+      row.append(info, link);
+      const path = `${base}/${topic.id}`;
+      if (!topic.picked) {
+        row.append(actionButton(`Отобрать для ${channelNames[target]}`, () => update(path, "POST")));
+        available.append(row);
+        continue;
+      }
+      if (!topic.media_id && library.length) {
+        const select = document.createElement("select");
+        select.setAttribute("aria-label", "Файл для эфира");
+        select.add(new Option("Выберите файл медиатеки", ""));
+        library.forEach(file => select.add(new Option(`${file.title} · ${file.path}`, file.id)));
+        row.append(select, actionButton("Добавить в очередь", () => {
+          if (!select.value) throw new Error("Выберите файл медиатеки");
+          return update(`${path}?media_id=${encodeURIComponent(select.value)}`, "POST");
+        }));
+      } else {
+        const note = document.createElement("span");
+        note.textContent = topic.media_id ? "Файл добавлен в очередь" : "Для эфира добавьте файл в медиатеку и подготовьте программу.";
+        row.append(note);
+      }
+      row.append(actionButton("Убрать из подборки", () => update(path, "DELETE")));
+      shortlist.append(row);
+    }
+    if (!available.children.length) available.textContent = "Пока нет новых предложений.";
+    if (!shortlist.children.length) shortlist.textContent = "Вы ещё не отобрали публикации.";
+  } catch (error) { if (target === channel) toast(error.message, true); }
+}
+document.querySelectorAll("#release-discovery, #release-shortlist").forEach(details => {
+  details.addEventListener("toggle", () => { if (details.open) loadReleases(); });
+});
+document.querySelector("#refresh-releases").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const result = await api("/api/releases/refresh", { method: "POST" });
+    document.querySelector("#release-discovery").open = true;
+    await loadReleases();
+    if (result.failed_feeds) toast(`Недоступно лент: ${result.failed_feeds} из ${result.feeds}`, true);
+  } catch (error) { toast(error.message, true); }
+  finally { button.disabled = false; }
+});
+
 async function refresh() {
   const request = ++generation;
   loading = true;
@@ -270,6 +341,10 @@ document.querySelectorAll("[data-channel]").forEach((button) => {
   button.addEventListener("click", () => {
     if (button.dataset.channel === channel) return;
     channel = button.dataset.channel;
+    document.querySelector("#release-discovery").open = false;
+    document.querySelector("#release-shortlist").open = false;
+    document.querySelector("#release-list").replaceChildren();
+    document.querySelector("#release-picks").replaceChildren();
     document.querySelectorAll("[data-channel]").forEach((item) => {
       const active = item === button;
       item.classList.toggle("active", active);
@@ -303,6 +378,10 @@ document.querySelector("#source-form").addEventListener("submit", (event) => {
 
 function updatePlaceholder() {
   const input = document.querySelector('#source-form input[name="url"]');
+  const recommendations = document.querySelector('#source-form select[name="kind"]').value === "youtube_recommendations";
+  if (recommendations) input.value = "https://www.youtube.com/feed/recommended";
+  else if (input.readOnly) input.value = "";
+  input.readOnly = recommendations;
   input.placeholder = document.querySelector('#source-form select[name="kind"]').value === "local" ? `/media/${channelNames[channel]}` : "https://…";
 }
 document.querySelector('#source-form select[name="kind"]').addEventListener("change", updatePlaceholder);

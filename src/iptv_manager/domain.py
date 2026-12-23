@@ -8,7 +8,9 @@ SourceKind = Literal[
     "youtube_video",
     "youtube_playlist",
     "youtube_channel",
+    "youtube_recommendations",
     "vk_video",
+    "vk_community",
     "local",
 ]
 

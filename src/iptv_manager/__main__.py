@@ -9,6 +9,7 @@ from iptv_manager.config import Settings
 from iptv_manager.domain import SourceSpec
 from iptv_manager.media import LocalScanner, MediaValidator
 from iptv_manager.preparation import PreparationService, start_nightly_scheduler
+from iptv_manager.releases import refresh_releases
 from iptv_manager.repository import Repository
 from iptv_manager.sources import DownloadService, YtDlpGateway
 from iptv_manager.stream_hub import StreamHub
@@ -72,6 +73,8 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
         settings.timezone,
         lambda: next_program_start(datetime.now(zone)),
     )
+    scheduler.add_job(refresh_releases, "cron", hour=0, minute=45, args=[repo],
+                      id="rutracker-releases", coalesce=True, max_instances=1)
     supervisor = ChannelSupervisor(
         StreamHub(),
         settings.data_dir / "schedules",

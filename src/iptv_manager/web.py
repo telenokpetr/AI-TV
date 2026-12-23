@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
 
+from iptv_manager.releases import refresh_releases
 from iptv_manager.preparation import PreparationBusy
 from iptv_manager.domain import SourceKind, SourceSpec
 from iptv_manager.scheduling import locate_cyclic, locate_entry
@@ -149,6 +150,32 @@ def create_app(settings, repo, supervisor, hub, preparation):
         require_channel(channel)
         repo.reorder_media(channel, command.item_ids)
         return {"channel": channel, "item_ids": command.item_ids}
+
+    @app.post("/api/releases/refresh", dependencies=[Depends(require_auth)])
+    def fetch_releases():
+        return refresh_releases(repo)
+
+    @app.get("/api/channels/{channel}/releases", dependencies=[Depends(require_auth)])
+    def releases(channel: str):
+        require_channel(channel)
+        return {"topics": repo.releases_for(channel), "library": repo.release_library()}
+
+    @app.post("/api/channels/{channel}/releases/{topic}", dependencies=[Depends(require_auth)])
+    def select_release(channel: str, topic: int, media_id: str | None = None):
+        require_channel(channel)
+        try:
+            repo.pick_release(channel, topic, media_id)
+        except KeyError:
+            raise HTTPException(404, "Тема или файл не найдены")
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        return {"selected": True}
+
+    @app.delete("/api/channels/{channel}/releases/{topic}", dependencies=[Depends(require_auth)])
+    def unselect_release(channel: str, topic: int):
+        require_channel(channel)
+        repo.remove_pick(channel, topic)
+        return {"selected": False}
 
     @app.get("/api/system", dependencies=[Depends(require_auth)])
     def system():

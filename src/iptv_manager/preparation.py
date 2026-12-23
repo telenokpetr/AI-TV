@@ -54,6 +54,7 @@ class PreparationService:
             if shutil.disk_usage(self.normalized_dir).free < self.min_free_bytes:
                 raise RuntimeError("insufficient free space for preparation")
 
+            recommended_ids = []
             for source in self.repo.list_sources(channel):
                 try:
                     if source.kind == "local":
@@ -65,6 +66,8 @@ class PreparationService:
                             self.repo.record_event(
                                 channel, "local_media_invalid", f"{path}: {error}"
                             )
+                    elif source.kind in {"youtube_recommendations", "vk_community"}:
+                        recommended_ids.extend(self.downloads.ingest(source))
                     else:
                         self.downloads.ingest(source)
                 except Exception as error:
@@ -72,6 +75,7 @@ class PreparationService:
                         channel, "source_error", f"{source.url}: {error}"
                     )
 
+            self.repo.refresh_recommendation_ranks(channel, recommended_ids)
             ready = [
                 ensure_audio_track(item, self.normalized_dir)
                 for item in self.repo.list_ready_media(channel)
@@ -79,6 +83,9 @@ class PreparationService:
             previous = self.repo.latest_program(channel, now)
             if previous and previous.start_at < now:
                 ready = advance_queue(ready, previous)
+            if recommended_ids:
+                rank = {key: i for i, key in enumerate(dict.fromkeys(recommended_ids))}
+                ready.sort(key=lambda item: rank.get(item.id, len(rank)))
             self.repo.reorder_media(channel, [item.id for item in ready])
             program = build_program(channel, ready, now)
             self.repo.save_program(program)

@@ -1,4 +1,7 @@
 import hashlib
+import os
+import re
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlparse
@@ -36,10 +39,24 @@ class YtDlpGateway:
             "skip_download": not download,
         }
         if self.cookie_file:
-            options["cookiefile"] = str(self.cookie_file)
+            options["cookiefile"] = self._cookie_snapshot()
         return options
 
+    def _cookie_snapshot(self, cookie_file: Path | None = None) -> str:
+        # yt-dlp saves its cookie jar on close; never let it rewrite the
+        # user's original export (it drops session/login cookies there).
+        source = Path(cookie_file or self.cookie_file)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        target = self.cache_dir / f".cookies-{os.getpid()}.txt"
+        target.write_bytes(source.read_bytes())
+        target.chmod(0o600)
+        return str(target)
+
     def discover(self, source: SourceSpec) -> list[SourceVideo]:
+        if source.kind == "youtube_recommendations":
+            return self.recommendations()
+        if source.kind == "vk_community":
+            return self.community_videos(source.url)
         with self.ydl_factory(self._options(False)) as ydl:
             data = ydl.extract_info(source.url, download=False)
         origin: Origin = (
@@ -68,6 +85,86 @@ class YtDlpGateway:
                     )
                 )
         return result
+
+    def community_videos(self, url: str) -> list[SourceVideo]:
+        parsed = urlparse(url)
+        match = re.fullmatch(r"/(?:video/)?@?([A-Za-z0-9_.-]+)(?:/all)?/?", parsed.path)
+        if parsed.hostname not in {"vk.com", "www.vk.com", "m.vk.com", "vkvideo.ru"} or not match:
+            raise ValueError("Укажите ссылку на паблик VK или его раздел видео")
+        feed = f"https://vk.com/video/@{match[1]}?section=uploaded"
+        options = {**self._options(False), "extract_flat": False, "playlistend": 24,
+                   "ignoreerrors": True}
+        with self.ydl_factory(options) as ydl:
+            data = ydl.extract_info(feed, download=False)
+            if not data:
+                raise ValueError("Не удалось получить видео паблика VK")
+            cutoff = time.time() - 7 * 86400
+            recent = {}
+            for entry in data.get("entries") or []:
+                if not entry or (entry.get("timestamp") or 0) < cutoff or entry.get("is_live"):
+                    continue
+                video_id = entry.get("id") or ""
+                if re.fullmatch(r"-?\d+_\d+", video_id):
+                    recent[video_id] = entry
+        ordered = sorted(recent.values(), key=lambda entry: entry["timestamp"], reverse=True)
+        return [SourceVideo("https://vk.com/video" + entry["id"], entry["title"], "vk")
+                for entry in ordered[:12]]
+
+    @staticmethod
+    def _follow_feed(ydl, url: str) -> dict:
+        # The :ytrec and :ythis shortcuts return a URL result for the tab
+        # extractor rather than the entries themselves; follow it explicitly.
+        data = ydl.extract_info(url, download=False)
+        seen = set()
+        while isinstance(data, dict) and data.get("_type") == "url" and data.get("url"):
+            if data["url"] in seen:
+                break
+            seen.add(data["url"])
+            data = ydl.extract_info(data["url"], download=False)
+        return data or {}
+
+    def recommendations(self) -> list[SourceVideo]:
+        cookie = self.cookie_file or self.cache_dir.parent / "cookies.txt"
+        if not cookie.is_file() or not cookie.stat().st_size:
+            raise ValueError("Для рекомендаций нужен файл cookies аккаунта YouTube")
+        options = {
+            **self._options(False), "lazy_playlist": True,
+            "extractor_args": {"youtubetab": {"approximate_date": ["true"]}},
+        }
+        with self.ydl_factory({
+            **options, "cookiefile": self._cookie_snapshot(cookie), "playlistend": 60,
+        }) as ydl:
+            feed = self._follow_feed(ydl, ":ytrec")
+            candidates = {}
+            for entry in feed.get("entries") or []:
+                if not entry or not re.fullmatch(r"[A-Za-z0-9_-]{11}", entry.get("id") or ""):
+                    continue
+                if entry.get("live_status") in {"is_live", "is_upcoming"}:
+                    continue
+                candidates.setdefault(entry["id"], entry)
+        if not candidates:
+            return []
+        with self.ydl_factory({**options, "cookiefile": self._cookie_snapshot(cookie)}) as ydl:
+            try:
+                history = self._follow_feed(ydl, ":ythis")
+            except Exception:
+                # A disabled or unavailable watch history must not discard
+                # otherwise usable recommendations.
+                history = {"entries": []}
+            for entry in history.get("entries") or []:
+                if entry:
+                    candidates.pop(entry.get("id"), None)
+                if not candidates:
+                    return []
+        cutoff = time.time() - 7 * 86400
+        # Stable sort keeps YouTube's relative order for the older and undated videos.
+        ordered = sorted(candidates.values(), key=lambda e:
+                         -(e["timestamp"] if (e.get("timestamp") or 0) >= cutoff else 0))
+        return [
+            SourceVideo("https://www.youtube.com/watch?v=" + entry["id"],
+                        entry.get("title") or entry["id"], "youtube")
+            for entry in ordered[:12]
+        ]
 
     def download(
         self, video: SourceVideo, channel: str, position: int
@@ -129,6 +226,8 @@ class DownloadService:
         self.quarantine = quarantine
 
     def ingest(self, source: SourceSpec):
+        recommended = source.kind in {"youtube_recommendations", "vk_community"}
+        selected = []
         for position, video in enumerate(self.gateway.discover(source)):
             key = hashlib.sha256(video.url.encode()).hexdigest()[:24]
             attempts_path = self.quarantine / f"{key}.attempts"
@@ -147,10 +246,17 @@ class DownloadService:
                 and existing.status in {"ready", "excluded"}
                 and existing.path.is_file()
             ):
-                self.repo.attach_media(source.channel, existing.id)
+                self.repo.attach_media(source.channel, existing.id, recommended=recommended)
+                selected.append(existing.id)
                 continue
 
-            item = self.gateway.download(video, source.channel, position)
+            try:
+                item = self.gateway.download(video, source.channel, position)
+            except Exception as error:
+                if not recommended:
+                    raise
+                self.repo.record_event(source.channel, "source_error", f"{video.url}: {error}")
+                continue
             try:
                 info = self.validator.validate(item.path)
             except Exception as error:
@@ -169,5 +275,7 @@ class DownloadService:
                     duration=info.duration,
                     has_audio=info.has_audio,
                     status="ready",
-                )
+                ), recommended=recommended,
             )
+            selected.append(item.id)
+        return selected

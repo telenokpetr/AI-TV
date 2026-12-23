@@ -43,6 +43,13 @@ CREATE TABLE IF NOT EXISTS programs(
     payload TEXT NOT NULL,
     PRIMARY KEY(channel, start_at)
 );
+CREATE TABLE IF NOT EXISTS release_topics(
+    id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, published TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS release_picks(
+    channel TEXT NOT NULL REFERENCES channels(key), topic INTEGER NOT NULL REFERENCES release_topics(id),
+    media_id TEXT REFERENCES media_assets(id), PRIMARY KEY(channel,topic)
+);
 CREATE TABLE IF NOT EXISTS events(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT NOT NULL,
@@ -78,10 +85,14 @@ class Repository:
                 [("my", "My", 1), ("kids", "Kids", 2), ("relax", "Relax", 3)],
             )
 
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(channel_media)")}
+            if "recommendation_rank" not in columns:
+                db.execute("ALTER TABLE channel_media ADD COLUMN recommendation_rank INTEGER")
+
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media'").fetchone():
                 db.execute("""INSERT INTO media_assets
                     SELECT id,title,path,duration,origin,source_url,has_audio FROM media""")
-                db.execute("""INSERT INTO channel_media
+                db.execute("""INSERT INTO channel_media(channel,id,status,position)
                     SELECT channel,id,status,position FROM media""")
                 db.execute("DROP TABLE media")
 
@@ -137,7 +148,7 @@ class Repository:
         with self.connect() as db:
             db.execute("DELETE FROM sources WHERE id=?", (source_id,))
 
-    def upsert_media(self, item: MediaItem):
+    def upsert_media(self, item: MediaItem, *, recommended=False):
         with self.connect() as db:
             db.execute(
                 """INSERT INTO media_assets VALUES (?,?,?,?,?,?,?)
@@ -146,24 +157,26 @@ class Repository:
                 (item.id, item.title, str(item.path), item.duration, item.origin,
                  item.source_url, int(item.has_audio)),
             )
-            self._enqueue(db, item.channel, item.id, item.status, item.position)
+            self._enqueue(db, item.channel, item.id, item.status, item.position, recommended=recommended)
 
     @staticmethod
-    def _enqueue(db, channel, item_id, status, position=0):
+    def _enqueue(db, channel, item_id, status, position=0, *, recommended=False):
         db.execute(
-            """INSERT INTO channel_media(channel,id,status,position)
-               SELECT ?,?,?,max(?,coalesce(max(position)+1,0)) FROM channel_media WHERE channel=?
-               ON CONFLICT(channel,id) DO UPDATE SET status=excluded.status
-               WHERE channel_media.status='error'""",
-            (channel, item_id, status, position, channel),
+            """INSERT INTO channel_media(channel,id,status,position,recommendation_rank)
+               SELECT ?,?,?,max(?,coalesce(max(position)+1,0)),? FROM channel_media WHERE channel=?
+               ON CONFLICT(channel,id) DO UPDATE SET
+                 status=CASE WHEN channel_media.status='error' THEN excluded.status ELSE channel_media.status END,
+                 recommendation_rank=CASE WHEN excluded.recommendation_rank IS NULL THEN NULL
+                                          ELSE channel_media.recommendation_rank END""",
+            (channel, item_id, status, position, -1 if recommended else None, channel),
         )
 
-    def attach_media(self, channel: str, item_id: str) -> str:
+    def attach_media(self, channel: str, item_id: str, *, recommended=False) -> str:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM media_assets WHERE id=?", (item_id,)).fetchone():
                 raise KeyError(item_id)
-            self._enqueue(db, channel, item_id, "ready")
+            self._enqueue(db, channel, item_id, "ready", recommended=recommended)
             return db.execute("SELECT status FROM channel_media WHERE channel=? AND id=?",
                               (channel, item_id)).fetchone()["status"]
 
@@ -175,11 +188,18 @@ class Repository:
             ).fetchone()
             return self._media(row) if row else None
 
+    def refresh_recommendation_ranks(self, channel: str, ids: list[str]):
+        # NULL denotes ordinary queue membership. -1 parks a cached recommendation.
+        with self.connect() as db:
+            db.execute("UPDATE channel_media SET recommendation_rank=-1 WHERE channel=? AND recommendation_rank>=0", (channel,))
+            db.executemany("UPDATE channel_media SET recommendation_rank=? WHERE channel=? AND id=? AND recommendation_rank IS NOT NULL",
+                           [(rank, channel, item_id) for rank, item_id in enumerate(dict.fromkeys(ids))])
+
     def list_ready_media(self, channel: str, include_excluded: bool = False) -> list[MediaItem]:
         with self.connect() as db:
             rows = db.execute(
                 """SELECT * FROM media_assets JOIN channel_media USING(id) WHERE channel=?
-                   AND (status='ready' OR (? AND status='excluded')) ORDER BY position,id""",
+                   AND ((status='ready' AND coalesce(recommendation_rank,0)>=0) OR (? AND status='excluded')) ORDER BY position,id""",
                 (channel, include_excluded),
             )
             return [self._media(row) for row in rows]
@@ -222,6 +242,38 @@ class Repository:
             row["status"],
             row["position"],
         )
+
+    def releases_for(self, channel):
+        with self.connect() as db:
+            rows = db.execute("""SELECT t.*, p.topic IS NOT NULL AS picked, p.media_id
+                FROM release_topics t LEFT JOIN release_picks p ON t.id=p.topic AND p.channel=?
+                WHERE p.topic IS NOT NULL OR julianday(t.published)>=julianday('now','-7 days')
+                ORDER BY t.published DESC, t.id DESC""", (channel,))
+            return [dict(row) for row in rows]
+
+    def release_library(self):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute("SELECT id,title,path FROM media_assets ORDER BY title,id")]
+
+    def pick_release(self, channel, topic, media_id=None):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM release_topics WHERE id=?", (topic,)).fetchone():
+                raise KeyError(topic)
+            if media_id:
+                if not db.execute("SELECT 1 FROM media_assets WHERE id=?", (media_id,)).fetchone():
+                    raise KeyError(media_id)
+                self._enqueue(db, channel, media_id, "ready")
+                if db.execute("SELECT status FROM channel_media WHERE channel=? AND id=?",
+                              (channel, media_id)).fetchone()[0] == "excluded":
+                    raise ValueError("Сначала верните файл из исключений канала")
+            db.execute("""INSERT INTO release_picks VALUES (?,?,?) ON CONFLICT(channel,topic)
+                DO UPDATE SET media_id=coalesce(excluded.media_id,release_picks.media_id)""",
+                (channel, topic, media_id))
+
+    def remove_pick(self, channel, topic):
+        with self.connect() as db:
+            db.execute("DELETE FROM release_picks WHERE channel=? AND topic=?", (channel, topic))
 
     def save_program(self, program: Program):
         payload = json.dumps(

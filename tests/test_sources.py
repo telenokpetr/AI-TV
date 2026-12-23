@@ -58,20 +58,41 @@ def test_vk_origin_is_preserved(tmp_path):
     assert gateway.discover(source) == [SourceVideo(source.url, "VK film", "vk")]
 
 
-def test_cookie_file_is_passed_without_being_logged(tmp_path):
+def test_cookie_file_is_passed_as_snapshot_without_being_logged(tmp_path):
     source = SourceSpec(1, "my", "youtube_video", "https://youtu.be/private")
     ydl = Mock()
     ydl.extract_info.return_value = {"webpage_url": source.url, "title": "Private"}
     captured = []
     cookie = tmp_path / "cookies.txt"
+    cookie.write_text("# Netscape HTTP Cookie File\n")
     gateway = YtDlpGateway(
         tmp_path / "cache", cookie, ydl_factory=factory_for(ydl, captured)
     )
 
     gateway.discover(source)
 
-    assert captured[0]["cookiefile"] == str(cookie)
+    snapshot = Path(captured[0]["cookiefile"])
+    assert snapshot != cookie
+    assert snapshot.read_text() == cookie.read_text()
     assert "cookiefile" not in repr(ydl.extract_info.call_args)
+
+
+def test_ytdlp_cookie_rewrite_does_not_touch_original_cookie_file(tmp_path):
+    source = SourceSpec(1, "my", "youtube_video", "https://youtu.be/private")
+    cookie = tmp_path / "cookies.txt"
+    cookie.write_text("LOGIN_INFO=keep-me\n")
+    ydl = Mock()
+    ydl.extract_info.return_value = {"webpage_url": source.url, "title": "Private"}
+
+    def factory(options):
+        Path(options["cookiefile"]).write_text("rewritten by yt-dlp\n")
+        return factory_for(ydl)(options)
+
+    gateway = YtDlpGateway(tmp_path / "cache", cookie, ydl_factory=factory)
+
+    gateway.discover(source)
+
+    assert cookie.read_text() == "LOGIN_INFO=keep-me\n"
 
 
 def test_download_uses_actual_requested_filepath(tmp_path):
