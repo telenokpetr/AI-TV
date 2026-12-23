@@ -9,5 +9,5 @@
   <link rel="icon" href="{{ request.scope.get('root_path', '') }}/static/icon.png" type="image/png">
   <link rel="stylesheet" href="{{ request.scope.get('root_path', '') }}/static/app.css">
 </head>
-<body>{% block content %}{% endblock %}<script src="{{ request.scope.get('root_path', '') }}/static/app.js" defer></script></body>
+<body>{% block content %}{% endblock %}<script src="{{ request.scope.get('root_path', '') }}/static/link-tools.js" defer></script>{% block scripts %}<script src="{{ request.scope.get('root_path', '') }}/static/app.js" defer></script>{% endblock %}</body>
 </html>

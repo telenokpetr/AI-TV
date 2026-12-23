@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+{% set base = request.scope.get('root_path', '') %}
+<div class="shell access-shell" data-page="account">
+  <header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true">▮▥</span><h1>Мой аккаунт</h1></div></header>
+  <nav class="app-links" aria-label="Разделы приложения"><a href="{{ base }}/">Эфир и загрузки</a><a href="{{ base }}/clients">Клиенты IPTV</a><a href="{{ base }}/account" aria-current="page">Мой аккаунт</a></nav>
+  <main class="account-grid">
+    <section aria-labelledby="account-title">
+      <p class="section-label">ВХОД В ПАНЕЛЬ</p><h2 id="account-title">Логин и пароль</h2>
+      <form id="account-form" class="access-form">
+        <label>Логин<input name="username" required minlength="3" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{2,63}" autocomplete="username"></label>
+        <label>Текущий пароль<input name="current_password" type="password" required maxlength="128" autocomplete="current-password"></label>
+        <label>Новый пароль<input name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password" aria-describedby="password-note"></label>
+        <p id="password-note" class="form-note">Не менее 12 символов. Настройки сохранятся после перезапуска NAS.</p>
+        <label>Повторите новый пароль<input name="confirmation" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+        <button class="primary" type="submit">Сохранить данные входа</button>
+      </form>
+      <p id="page-status" role="status"></p>
+      <a id="sign-in-again" href="{{ base }}/account" hidden>Войти с новыми данными</a>
+    </section>
+    <section aria-labelledby="my-playlist-title">
+      <p class="section-label">МОЙ ТЕЛЕВИЗОР</p><h2 id="my-playlist-title">Мой плейлист</h2>
+      <p class="access-description">Ссылка уже содержит ваш логин и пароль. Скопируйте её целиком в IPTV-плеер.</p>
+      <label class="access-form">Ссылка M3U<input id="my-playlist" readonly aria-label="Моя ссылка на плейлист"></label>
+      <div class="access-actions"><button id="copy-my-playlist" type="button" disabled>Скопировать ссылку</button><a id="open-my-playlist" class="playlist-link" hidden>Открыть плейлист ↗</a></div>
+      <p class="form-note">После смены логина или пароля здесь появится новая ссылка. Клиентские доступы продолжат работать независимо.</p>
+    </section>
+  </main>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+{% endblock %}
+{% block scripts %}<script src="{{ request.scope.get('root_path', '') }}/static/access.js" defer></script>{% endblock %}

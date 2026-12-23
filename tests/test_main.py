@@ -50,6 +50,7 @@ async def test_main_starts_three_workers_and_cleans_up(monkeypatch, tmp_path):
     monkeypatch.setattr("iptv_manager.__main__.Repository", lambda path: repo)
     monkeypatch.setattr("iptv_manager.__main__.start_nightly_scheduler", lambda *args: scheduler)
     monkeypatch.setattr("iptv_manager.__main__.ChannelSupervisor", lambda *args: supervisor)
+    monkeypatch.setattr("iptv_manager.__main__.create_app", Mock())
     monkeypatch.setattr("iptv_manager.__main__.uvicorn.Server", FakeServer)
     monkeypatch.setattr("iptv_manager.__main__.uvicorn.Config", Mock())
 

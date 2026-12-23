@@ -39,7 +39,7 @@ def client(repo, tmp_path):
     supervisor.stop = AsyncMock()
     supervisor.restart = AsyncMock()
     app = create_app(settings, repo, supervisor, StreamHub(), Mock())
-    return TestClient(app)
+    return TestClient(app, client=("127.0.0.1", 50000))
 
 
 def test_health_is_public(repo, tmp_path):

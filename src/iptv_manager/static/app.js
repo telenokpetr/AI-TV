@@ -506,3 +506,15 @@ document.querySelector('[data-action="prepare"]').addEventListener("click", (eve
 
 refresh();
 setInterval(() => { if (!document.hidden && !loading) refresh(); }, 10000);
+
+api('/api/account').then(account => {
+  const link = document.querySelector('#admin-playlist');
+  link.href = account.playlist_url;
+  link.hidden = false;
+  const copy = document.querySelector('#copy-admin-playlist');
+  copy.disabled = false;
+  copy.addEventListener('click', async () => {
+    try { await window.copyIptvLink(account.playlist_url); toast('Ссылка с вашим логином и паролем скопирована'); }
+    catch (error) { toast(error.message, true); }
+  });
+}).catch(error => { document.querySelector('#playlist-copy-status').textContent = error.message; });

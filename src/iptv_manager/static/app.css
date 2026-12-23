@@ -14,6 +14,34 @@
   background: var(--bg);
   color: var(--text);
 }
+.access-shell { max-width: 1160px; }
+.access-intro { display: flex; justify-content: space-between; align-items: center; gap: 20px; margin: 30px 0 24px; }
+.access-intro h2 { margin: 0 0 10px; font-size: clamp(22px, 3vw, 30px); }
+.access-intro p:not(.section-label), .access-description { color: var(--muted); line-height: 1.6; font-size: 14px; }
+.add-client { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.add-client span { font-size: 23px; line-height: 1; }
+.client-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.client-card { min-width: 0; margin: 0; }
+.client-card .section-heading h2 { margin-bottom: 6px; }
+.access-form { display: grid; gap: 16px; margin-top: 20px; }
+.access-form label, label.access-form { display: grid; gap: 7px; color: var(--muted); font-size: 12px; }
+.client-credentials { grid-template-columns: 1fr 1fr; }
+.access-form input { min-width: 0; }
+.client-channels { display: flex; flex-wrap: wrap; gap: 20px; border: 0; padding: 0; margin: 22px 0; }
+.client-channels legend { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+.client-channels label { display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+.client-channels input { width: 18px; min-height: 18px; accent-color: var(--accent); margin: 0; }
+.access-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 16px; }
+.access-actions .playlist-link { margin: 0; }
+.client-advanced { margin-top: 22px; color: var(--muted); font-size: 12px; }
+.client-advanced summary { cursor: pointer; }
+.account-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 24px; align-items: start; }
+.clipboard-buffer { position: fixed; left: -9999px; top: 0; }
+[hidden] { display: none !important; }
+@media (max-width: 760px) {
+  .client-list, .account-grid { grid-template-columns: 1fr; }
+  .access-shell .topbar { flex-wrap: wrap; gap: 18px; }
+}
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; background: var(--bg); }
 button, input, select { font: inherit; }

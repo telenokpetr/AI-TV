@@ -10,6 +10,8 @@
     <a href="#console">Эфир</a><a href="#downloads-title">Загрузки</a>
     <a href="#torrent-form">Торренты</a>
     <a href="#add-source-title">Источники и сериалы</a>
+    <a href="{{ request.scope.get('root_path', '') }}/clients">Клиенты IPTV</a>
+    <a href="{{ request.scope.get('root_path', '') }}/account">Мой аккаунт</a>
   </nav>
   <nav class="channel-strip" aria-label="Каналы">
     <button data-channel="my" class="active" aria-pressed="true"><span class="channel-number">CH 01</span><span class="channel-name">My</span><span class="channel-caption">Личная подборка</span></button>
@@ -98,8 +100,10 @@
         <section class="playlist-section">
           <p class="section-label">ANDROID TV / IPTV</p>
           <h2>Плейлист для просмотра</h2>
-          <p>Откройте M3U в плеере после однократной настройки Tvheadend.</p>
-          <a class="playlist-link" href="{{ playlist_url }}" target="_blank" rel="noopener noreferrer">Открыть M3U-плейлист ↗</a>
+          <p>Готовая ссылка с вашим логином и паролем для плеера телевизора.</p>
+          <a id="admin-playlist" class="playlist-link" hidden>Открыть мой плейлист ↗</a>
+          <button type="button" id="copy-admin-playlist" disabled>Скопировать ссылку</button>
+          <p id="playlist-copy-status" role="status" class="form-note"></p>
         </section>
       </aside>
     </div>

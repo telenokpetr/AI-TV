@@ -260,8 +260,9 @@ def main():
             importer = TorrentImporter(client,repo,Path("/downloads"),Path("/series"),
                                        settings.data_dir / "torrent-imports")
             if importer.tick():
+                from iptv_manager.access import AccessStore
                 response = httpx.post("http://controller:8000/api/jobs/prepare-cached",
-                    auth=(settings.admin_user,settings.admin_password),timeout=120)
+                    headers={'Authorization': 'Bearer ' + AccessStore(repo).worker_token()}, timeout=120)
                 response.raise_for_status()
                 result = response.json()
                 if result.get("my",{}).get("status") != "ok":

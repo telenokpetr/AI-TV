@@ -14,6 +14,8 @@ AI-TV combines a FastAPI control panel, yt-dlp downloads, FFmpeg playout with In
 - Import completed qBittorrent downloads in the **iptv-my-series** category. Stop the torrent, validate videos and copy them into Series, verify checksums, then remove the original video files from the downloads folder. Keep the stopped torrent entry as history.
 - Review new RuTracker film, series and TV listings and select titles per channel. Match selected listings to validated library files for broadcast.
 - Launch **AI-TV — управление** inside a TerraMaster TOS desktop window with the included registration script. The application opens without a separate browser toolbar.
+- Create IPTV clients with one **+** button: sequential logins (`usertv1`, `usertv2`, …), eight-character alphanumeric passwords, ready-to-copy authenticated M3U links, channel selection and access revocation.
+- Change the panel administrator login and password on **My account**. Administrator playlists use the current administrator credentials; client accounts remain independent.
 
 Daily preparation runs at **01:00**, with the new program starting at **06:00** in the configured time zone. Completed series imports and manually downloaded videos regenerate the next program from cached media. Changes to the published current program take effect at the next broadcast-day boundary.
 
@@ -36,6 +38,12 @@ AI-TV объединяет панель FastAPI, загрузки через yt-
 В приложении есть рекомендации YouTube с учётом доступной истории просмотров, свежие видео пабликов VK, предложения RuTracker, смешанный эфир сериалов и YouTube, а также общий монитор загрузок.
 
 Завершённые торренты категории **iptv-my-series** останавливаются, видео проверяются и переносятся в **Series**. После проверки копии исходные видео удаляются из папки загрузок, а запись раздачи сохраняется. Импортированные серии автоматически попадают в подготовку следующей программы My.
+
+Страница **Клиенты IPTV** создаёт доступ кнопкой **+ Новый клиент**: `usertv1`, `usertv2` и далее, пароль из 8 букв и цифр. Кнопка **Скопировать ссылку** копирует готовый M3U-адрес с логином и паролем; данные доступа также включены в адрес каждого потока. Можно выбрать каналы, отключить клиента, сменить его пароль или удалить доступ. Удалённые номера не используются повторно. Отключение и смена пароля прекращают уже открытый поток не позднее следующей проверки (примерно 5 секунд).
+
+На странице **Мой аккаунт** можно изменить логин и пароль администратора, подтвердив текущий пароль. Новый пароль — от 12 символов. Изменения хранятся в базе и сохраняются после перезапуска, старые значения из `.env` больше не восстанавливают вход. После сохранения войдите заново с новыми данными и обновите администраторский плейлист на телевизоре. Импорт сериалов использует отдельный служебный доступ и продолжает работать.
+
+Клиентские ссылки имеют вид `/iptv/playlist.m3u?username=…&password=…`; ссылка администратора содержит его собственные данные. Пароли клиентов хранятся в локальной базе для повторного копирования ссылок, пароль администратора — только в виде salted scrypt hash. Не публикуйте базу и персональные ссылки. HTTP access log контроллера и TOS-прокси выключен, чтобы URL с паролями не попадали в журнал. Старые `/streams/*` и `/tvheadend/channels.m3u` доступны только служебным адресам: loopback и Docker-подсети `172.16.0.0/12`; при другой конфигурации задайте `IPTV_INTERNAL_STREAM_NETWORKS` (JSON-массив CIDR). Телевизоры должны использовать ссылки из панели.
 
 ### Планируемый ИИ-агент
 

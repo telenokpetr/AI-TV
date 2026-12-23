@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     qbittorrent_credentials: Path = Path("/data/qbittorrent.json")
     min_free_bytes: int = Field(default=5 * 1024**3, ge=0)
     stall_timeout: float = Field(default=15, gt=0)
+    internal_stream_networks: list[str] = ["127.0.0.0/8", "::1/128", "172.16.0.0/12"]
 
     @field_validator("cookie_file", mode="before")
     @classmethod

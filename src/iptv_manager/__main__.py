@@ -92,7 +92,7 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
             settings, repo, supervisor, supervisor.hub, preparation
         )
         server = uvicorn.Server(
-            uvicorn.Config(app, host=host, port=port, log_level="info")
+            uvicorn.Config(app, host=host, port=port, log_level="info", access_log=False)
         )
         await server.serve()
     finally:

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block content %}
+{% set base = request.scope.get('root_path', '') %}
+<div class="shell access-shell" data-page="clients">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">▮▥</span><h1>Клиенты IPTV</h1></div>
+    <button class="primary add-client" id="add-client" type="button"><span aria-hidden="true">＋</span> Новый клиент</button>
+  </header>
+  <nav class="app-links" aria-label="Разделы приложения"><a href="{{ base }}/">Эфир и загрузки</a><a href="{{ base }}/clients" aria-current="page">Клиенты IPTV</a><a href="{{ base }}/account">Мой аккаунт</a></nav>
+  <main>
+    <div class="access-intro"><div><p class="section-label">ДОСТУП ДЛЯ ТЕЛЕВИЗОРОВ</p><h2>Один клиент — одна готовая ссылка</h2><p>Нажмите «+»: логин usertv1, usertv2 и далее, пароль из 8 букв и цифр. Все каналы включены сразу.</p></div><span class="count" id="client-count">0</span></div>
+    <p id="page-status" role="status">Загрузка клиентов…</p>
+    <div id="clients-list" class="client-list"></div>
+    <p class="form-note">Ссылка содержит данные доступа. После смены пароля старую ссылку нужно заменить в плеере. Отключение клиента останавливает его просмотр.</p>
+  </main>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+{% endblock %}
+{% block scripts %}<script src="{{ request.scope.get('root_path', '') }}/static/access.js" defer></script>{% endblock %}

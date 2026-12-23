@@ -8,6 +8,14 @@ from pathlib import Path
 from iptv_manager.domain import Channel, MediaItem, Program, ScheduleEntry, SourceSpec
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS access_settings(
+    key TEXT PRIMARY KEY, value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS iptv_clients(
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL UNIQUE,
+    password TEXT NOT NULL, channels TEXT NOT NULL, enabled INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS channels(
     key TEXT PRIMARY KEY,
     name TEXT NOT NULL,

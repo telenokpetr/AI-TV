@@ -1,20 +1,22 @@
 import asyncio
 import secrets
 import shutil
+import ipaddress
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
 
 from iptv_manager.releases import refresh_releases
+from iptv_manager.access import AccessStore, basic_credentials, client_password
 from iptv_manager.torrent_import import QbittorrentClient, CATEGORY
 import json
 from iptv_manager.preparation import PreparationBusy
@@ -22,7 +24,6 @@ from iptv_manager.domain import SourceKind, SourceSpec
 from iptv_manager.scheduling import locate_cyclic, locate_entry
 from iptv_manager.tvheadend import CHANNELS, render_input_playlist
 
-security = HTTPBasic()
 CHANNEL_KEYS = {channel[0] for channel in CHANNELS}
 
 
@@ -48,10 +49,25 @@ class QueueInput(BaseModel):
     item_ids: list[str]
 
 
+class AccountInput(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    username: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$")
+    password: str = Field(min_length=12, max_length=128)
+
+
+class ClientUpdateInput(BaseModel):
+    enabled: bool | None = None
+    channels: list[str] | None = Field(default=None, min_length=1, max_length=3)
+
+
 def create_app(settings, repo, supervisor, hub, preparation):
     app = FastAPI(title="Local IPTV Manager")
     app.supervisor = supervisor
     app.preparation = preparation
+    access = AccessStore(repo)
+    access.initialize(settings.admin_user, settings.admin_password)
+    internal_networks = [ipaddress.ip_network(n) for n in getattr(settings, 'internal_stream_networks',
+                                                                ['127.0.0.0/8', '::1/128', '172.16.0.0/12'])]
 
     @app.middleware("http")
     async def embedded_prefix(request: Request, call_next):
@@ -61,16 +77,37 @@ def create_app(settings, repo, supervisor, hub, preparation):
                 request.scope["path"] = "/ai-tv" + request.scope["path"]
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path.startswith(("/api/", "/iptv/", "/ai-tv/api/", "/ai-tv/iptv/")) or request.url.path.rstrip('/').endswith(('account', 'clients')):
+            response.headers["Cache-Control"] = "no-store"
         return response
 
-    def require_auth(credentials: HTTPBasicCredentials = Depends(security)):
-        valid = secrets.compare_digest(
-            credentials.username, settings.admin_user
-        ) and secrets.compare_digest(credentials.password, settings.admin_password)
-        if not valid:
+    def require_auth(request: Request):
+        credentials = basic_credentials(request.headers.get('authorization', ''))
+        if not credentials or not access.authenticate_admin(*credentials):
             raise HTTPException(
-                401, "Invalid credentials", {"WWW-Authenticate": "Basic"}
+                401, "Invalid credentials", {"WWW-Authenticate": 'Basic realm="AI-TV", charset="UTF-8"'}
             )
+        if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
+            origin = request.headers.get('origin')
+            parsed = urlparse(str(request.base_url))
+            if origin and origin.rstrip('/') != f'{parsed.scheme}://{parsed.netloc}':
+                raise HTTPException(403, 'Запрос с другого сайта запрещён')
+        return credentials
+
+    def require_prepare_auth(request: Request):
+        header = request.headers.get('authorization', '')
+        if secrets.compare_digest(header, 'Bearer ' + access.worker_token()):
+            return
+        require_auth(request)
+
+    def require_internal(request: Request):
+        try:
+            peer = ipaddress.ip_address(request.client.host)
+        except ValueError:
+            raise HTTPException(403, 'Internal input only')
+        if not any(peer in network for network in internal_networks):
+            raise HTTPException(403, 'Используйте ссылку клиента из панели')
 
     def require_channel(channel: str):
         if channel not in CHANNEL_KEYS:
@@ -80,26 +117,121 @@ def create_app(settings, repo, supervisor, hub, preparation):
     def health():
         return {"status": "ok"}
 
-    @app.get("/tvheadend/channels.m3u")
+    @app.get("/tvheadend/channels.m3u", dependencies=[Depends(require_internal)])
     def playlist():
         return PlainTextResponse(
             render_input_playlist("http://controller:8000"),
             media_type="audio/x-mpegurl",
         )
 
-    @app.get("/streams/{channel}")
-    async def stream(channel: str):
+    async def stream_response(channel: str, playback=None):
         require_channel(channel)
         queue = await hub.subscribe(channel)
 
         async def body():
+            next_check = time.monotonic() + 5
             try:
                 while True:
-                    yield await queue.get()
+                    try:
+                        chunk = await asyncio.wait_for(queue.get(), timeout=5)
+                    except asyncio.TimeoutError:
+                        chunk = None
+                    if playback and time.monotonic() >= next_check:
+                        if channel not in (await asyncio.to_thread(access.playback_channels, *playback) or []):
+                            break
+                        next_check = time.monotonic() + 5
+                    if chunk is not None:
+                        yield chunk
             finally:
                 await hub.unsubscribe(channel, queue)
 
         return StreamingResponse(body(), media_type="video/mp2t")
+
+    @app.get("/streams/{channel}", dependencies=[Depends(require_internal)])
+    async def stream(channel: str):
+        return await stream_response(channel)
+
+    def playlist_url(request, username, password):
+        return str(request.base_url).rstrip('/') + '/iptv/playlist.m3u?' + urlencode({'username': username, 'password': password})
+
+    def client_view(request, row):
+        return row | {'playlist_url': playlist_url(request, row['username'], row['password'])}
+
+    @app.get('/api/account')
+    def account(request: Request, credentials=Depends(require_auth)):
+        return {'username': credentials[0], 'playlist_url': playlist_url(request, *credentials)}
+
+    @app.post('/api/account')
+    def change_account(command: AccountInput, request: Request, credentials=Depends(require_auth)):
+        try:
+            access.change_admin(credentials[0], command.current_password, command.username, command.password)
+        except PermissionError as error:
+            raise HTTPException(403, str(error))
+        except ValueError as error:
+            raise HTTPException(409, str(error))
+        return {'username': command.username, 'playlist_url': playlist_url(request, command.username, command.password)}
+
+    @app.get('/api/clients', dependencies=[Depends(require_auth)])
+    def clients(request: Request):
+        return [client_view(request, row) for row in access.clients()]
+
+    @app.post('/api/clients', dependencies=[Depends(require_auth)], status_code=201)
+    def create_client(request: Request):
+        client_id = access.create_automatic_client()
+        return client_view(request, next(row for row in access.clients() if row['id'] == client_id))
+
+    @app.patch('/api/clients/{client_id}', dependencies=[Depends(require_auth)])
+    def update_client(client_id: str, command: ClientUpdateInput):
+        if command.channels is not None and (len(set(command.channels)) != len(command.channels) or not set(command.channels) <= CHANNEL_KEYS):
+            raise HTTPException(422, 'Выберите каналы My, Kids или Relax')
+        try:
+            access.update_client(client_id, enabled=command.enabled, channels=command.channels)
+        except KeyError:
+            raise HTTPException(404, 'Клиент не найден')
+        return {'updated': True}
+
+    @app.post('/api/clients/{client_id}/password', dependencies=[Depends(require_auth)])
+    def reset_client_password(client_id: str, request: Request):
+        try:
+            access.update_client(client_id, password=client_password())
+        except KeyError:
+            raise HTTPException(404, 'Клиент не найден')
+        return client_view(request, next(row for row in access.clients() if row['id'] == client_id))
+
+    @app.delete('/api/clients/{client_id}', dependencies=[Depends(require_auth)])
+    def delete_client(client_id: str):
+        try:
+            access.update_client(client_id, delete=True)
+        except KeyError:
+            raise HTTPException(404, 'Клиент не найден')
+        return {'deleted': True}
+
+    def require_playback(username: str, password: str):
+        channels = access.playback_channels(username, password)
+        if channels is None:
+            raise HTTPException(401, 'Доступ к IPTV отключён или данные неверны')
+        return channels
+
+    @app.get('/iptv/playlist.m3u')
+    def client_playlist(request: Request, username: str = '', password: str = ''):
+        allowed = require_playback(username, password)
+        base = str(request.base_url).rstrip('/')
+        query = urlencode({'username': username, 'password': password})
+        lines = ['#EXTM3U']
+        for key, name, number in CHANNELS:
+            if key in allowed:
+                lines.extend([f'#EXTINF:-1 tvg-id="{key}" tvg-name="{name}" tvg-chno="{number}" group-title="AI-TV",{name}',
+                              f'{base}/iptv/streams/{key}?{query}'])
+        return PlainTextResponse('\n'.join(lines) + '\n', media_type='audio/x-mpegurl',
+                                 headers={'Cache-Control': 'no-store', 'Content-Disposition': 'inline; filename="ai-tv.m3u"'})
+
+    @app.get('/iptv/streams/{channel}')
+    async def client_stream(channel: str, username: str = '', password: str = ''):
+        require_channel(channel)
+        allowed = await asyncio.to_thread(require_playback, username, password)
+        if channel not in allowed:
+            raise HTTPException(403, 'Канал недоступен этому клиенту')
+        return await stream_response(channel, (username, password))
 
     @app.get("/api/channels", dependencies=[Depends(require_auth)])
     def channels():
@@ -229,7 +361,7 @@ def create_app(settings, repo, supervisor, hub, preparation):
             raise HTTPException(502, str(error)) from error
         return result
 
-    @app.post("/api/jobs/prepare-cached", dependencies=[Depends(require_auth)])
+    @app.post("/api/jobs/prepare-cached", dependencies=[Depends(require_prepare_auth)])
     async def prepare_cached():
         now = datetime.now(ZoneInfo(settings.timezone))
         next_start = now.replace(hour=6, minute=0, second=0, microsecond=0)
@@ -393,5 +525,13 @@ def create_app(settings, repo, supervisor, hub, preparation):
             "dashboard.html",
             {"timezone": settings.timezone, "playlist_url": f"{settings.tvh_stream_url.rstrip('/')}/playlist"},
         )
+
+    @app.get('/clients', dependencies=[Depends(require_auth)])
+    def clients_page(request: Request):
+        return templates.TemplateResponse(request, 'clients.html', {})
+
+    @app.get('/account', dependencies=[Depends(require_auth)])
+    def account_page(request: Request):
+        return templates.TemplateResponse(request, 'account.html', {})
 
     return app

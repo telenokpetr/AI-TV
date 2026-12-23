@@ -38,6 +38,7 @@ def main():
     proxy = Path("/etc/nginx/conf.d/ai-tv.conf")
     old_proxy = proxy.read_bytes() if proxy.exists() else None
     proxy.write_text("""location /ai-tv/ {
+    access_log off;
     proxy_pass UPSTREAM/;
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-Prefix /ai-tv;

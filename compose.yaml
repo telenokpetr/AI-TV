@@ -10,6 +10,7 @@ services:
       IPTV_TVH_STREAM_URL: http://${LAN_IP:?Set LAN_IP}:9981
       IPTV_COOKIE_FILE: ${IPTV_COOKIE_FILE:-}
       IPTV_QBITTORRENT_URL: http://${LAN_IP:?Set LAN_IP}:8085
+      IPTV_INTERNAL_STREAM_NETWORKS: '${IPTV_INTERNAL_STREAM_NETWORKS:-["127.0.0.0/8","::1/128","172.16.0.0/12"]}'
       TZ: ${TZ:-Europe/Saratov}
     volumes:
       - ./data:/data
