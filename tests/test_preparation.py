@@ -197,3 +197,21 @@ def test_nightly_scheduler_runs_at_one_and_shuts_down(tmp_path):
         assert "minute='0'" in str(job.trigger)
     finally:
         scheduler.shutdown(wait=False)
+
+
+def test_mixed_preparation_uses_episode_source_and_retries_same_date(repo,tmp_path):
+    from dataclasses import replace
+    series = [replace(media("ep2"), duration=2700), replace(media("ep1"),duration=2700)]
+    video = replace(media("youtube"), origin="youtube",duration=1200)
+    repo.upsert_media(video)
+    repo.add_source(SourceSpec(None,"my","local_series","/media/Series"))
+    preparation = service(repo,tmp_path)
+    preparation.local.scan.return_value=series
+    preparation.local.errors=[]
+    first=preparation.prepare_channel("my",START)
+    assert first.entries[0].item_id=="ep1"
+    assert first.entries[1].item_id=="youtube"
+    assert first.entries[3].item_id=="ep2"
+    assert preparation.prepare_channel("my",START)==first
+    next_day=preparation.prepare_channel("my",START+timedelta(days=1))
+    assert all(entry.item_id=="youtube" for entry in next_day.entries)

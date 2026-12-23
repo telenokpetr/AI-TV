@@ -12,6 +12,7 @@ SourceKind = Literal[
     "vk_video",
     "vk_community",
     "local",
+    "local_series",
 ]
 
 
@@ -65,6 +66,10 @@ class Program:
     channel: str
     start_at: datetime
     entries: tuple[ScheduleEntry, ...]
+    series_cursor: str | None = None
+    series_offset: float = 0.0
+    youtube_remaining: float = 0.0
+    series_seen: tuple[str, ...] | None = None
 
     @property
     def end_at(self) -> datetime:

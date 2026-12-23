@@ -120,3 +120,18 @@ footer { display: flex; justify-content: space-between; gap: 16px; padding: 8px 
 #release-list, #release-picks { margin-top: 10px; max-height: 28rem; overflow: auto; }
 .release-row { display: grid; justify-items: start; gap: 8px; padding: 14px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .release-row small, .release-row span { color: var(--muted); }
+
+.app-links { display: flex; flex-wrap: wrap; gap: 12px 24px; padding: 2px 0 20px; }
+.app-links a { text-decoration: none; font-size: 14px; }
+#download-form { display: grid; grid-template-columns: 140px minmax(0,1fr) auto; gap: 10px; align-items: end; }
+#download-form label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
+.download-row { padding: 16px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.download-row strong { font-size: 14px; }
+.download-row progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.download-error { color: var(--red); font-size: 12px; }
+.torrent-add { margin-top: 16px; }
+.torrent-add summary { cursor: pointer; }
+#torrent-form { display: grid; gap: 12px; margin-top: 12px; }
+#torrent-form label { display: grid; gap: 6px; min-width: 0; font-size: 12px; color: var(--muted); }
+#torrent-form input { min-width: 0; }
+@media (max-width:760px) { #download-form { grid-template-columns: 1fr; } }

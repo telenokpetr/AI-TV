@@ -45,6 +45,7 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
 
     repo = Repository(settings.data_dir / "db" / "manager.db")
     repo.init_schema()
+    repo.seed_ready_downloads()
     for key in CHANNEL_KEYS:
         local_url = str(settings.media_dir / CHANNEL_NAMES[key])
         if not any(
@@ -54,7 +55,7 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
             repo.add_source(SourceSpec(None, key, "local", local_url, True, 0))
 
     validator = MediaValidator()
-    gateway = YtDlpGateway(settings.data_dir / "cache", settings.cookie_file)
+    gateway = YtDlpGateway(settings.data_dir / "cache", settings.cookie_file, repo=repo)
     downloads = DownloadService(
         repo, gateway, validator, settings.data_dir / "quarantine"
     )
@@ -73,7 +74,8 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
         settings.timezone,
         lambda: next_program_start(datetime.now(zone)),
     )
-    scheduler.add_job(refresh_releases, "cron", hour=0, minute=45, args=[repo],
+    scheduler.add_job(refresh_releases, "cron", hour=0, minute=45,
+                      args=[repo, settings.data_dir / "rutracker-cookies.txt"],
                       id="rutracker-releases", coalesce=True, max_instances=1)
     supervisor = ChannelSupervisor(
         StreamHub(),

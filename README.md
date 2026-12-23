@@ -1,4 +1,47 @@
-# Локальные IPTV-каналы My, Kids и Relax
+# AI-TV
+
+A self-hosted IPTV application for a home NAS. AI-TV discovers videos, manages downloads and builds continuous 24-hour channels from your media library.
+
+Домашнее IPTV-приложение для NAS. AI-TV подбирает видео, управляет загрузками и формирует непрерывный суточный эфир из медиатеки.
+
+## English
+
+AI-TV combines a FastAPI control panel, yt-dlp downloads, FFmpeg playout with Intel Quick Sync and Tvheadend distribution. The default channels are **My**, **Kids** and **Relax**. Each channel has its own queue and exclusions while downloaded files can be shared across channels.
+
+- Browse personal YouTube recommendations, filter available watch history and prioritize recent uploads. Collect recent videos from selected VK communities.
+- Mix series episodes in numeric order with 30-minute YouTube blocks. Preserve episode progress between broadcast days and when regenerating the same date.
+- Monitor YouTube, VK and torrent download progress, speed, remaining time and errors in one dashboard.
+- Import completed qBittorrent downloads in the **iptv-my-series** category. Stop the torrent, validate videos and copy them into Series, verify checksums, then remove the original video files from the downloads folder. Keep the stopped torrent entry as history.
+- Review new RuTracker film, series and TV listings and select titles per channel. Match selected listings to validated library files for broadcast.
+- Launch **AI-TV — управление** inside a TerraMaster TOS desktop window with the included registration script. The application opens without a separate browser toolbar.
+
+Daily preparation runs at **01:00**, with the new program starting at **06:00** in the configured time zone. Completed series imports and manually downloaded videos regenerate the next program from cached media. Changes to the published current program take effect at the next broadcast-day boundary.
+
+### Getting started
+
+Copy `.env.example` to `.env`, set the NAS address, administrator credentials, library location and Intel device group IDs, then run `docker compose up --build -d`. The control panel uses port **8080**, and the Tvheadend HTTP playlist uses **9981**. Follow the detailed deployment instructions below and [Tvheadend setup](docs/tvheadend-setup.md).
+
+For optional torrent imports, create `secrets/qbittorrent.json` containing `username` and `password`, configure `TORRENT_DOWNLOAD_ROOT`, grant the importer access to its category folder and Series, and enable the `torrents` Compose profile. Credentials, cookies and media files are stored locally.
+
+A Netscape-format RuTracker session export can be placed at `data/rutracker-cookies.txt`. Refreshing the listings also verifies the account session and displays its status. Public Atom feeds provide the new-topic listings.
+
+### Planned AI agent
+
+We plan to train and integrate a lightweight AI agent that searches for content according to viewer preferences and assembles broadcast schedules from suitable media. Planned capabilities include preference profiles, ranking candidate videos and series, balancing genres and episode order, and learning from user feedback. The current scheduler uses explicit rules and metadata.
+
+## Русский
+
+AI-TV объединяет панель FastAPI, загрузки через yt-dlp, вещание FFmpeg с Intel Quick Sync и раздачу каналов через Tvheadend. У каждого канала своя очередь и исключения, а скачанные файлы можно использовать в нескольких каналах.
+
+В приложении есть рекомендации YouTube с учётом доступной истории просмотров, свежие видео пабликов VK, предложения RuTracker, смешанный эфир сериалов и YouTube, а также общий монитор загрузок.
+
+Завершённые торренты категории **iptv-my-series** останавливаются, видео проверяются и переносятся в **Series**. После проверки копии исходные видео удаляются из папки загрузок, а запись раздачи сохраняется. Импортированные серии автоматически попадают в подготовку следующей программы My.
+
+### Планируемый ИИ-агент
+
+Планируем обучить и подключить простого ИИ-агента для поиска контента по предпочтениям зрителя и сборки эфира из подходящих материалов. В планах — профили предпочтений, оценка и ранжирование роликов и сериалов, баланс жанров, сохранение порядка эпизодов и обучение на обратной связи пользователя. Сейчас расписание формируется по явным правилам и метаданным.
+
+# Настройка AI-TV на русском
 
 Система готовит суточные программы из YouTube, VK Video и локальных фильмов, а затем вещает три канала через FFmpeg и Tvheadend. Панель управления работает на NAS, зрители в домашней сети получают обычный M3U-плейлист.
 
@@ -186,3 +229,12 @@ docker compose build controller
 ```
 
 Реальные YouTube/VK, Quick Sync и Android TV проверяются отдельно на вашем NAS с разрешёнными к использованию ссылками. Unit-тесты не заменяют эти аппаратные и сетевые проверки.
+
+
+### Сериалы и YouTube в My
+
+На NAS серии находятся в `/Volume1/local-iptv-manager/media/Series`, в контейнере — `/media/Series`. В панели My добавлен источник «Сериал: папка с сериями». Складывайте каждый сериал в отдельную папку, сезоны — во вложенные папки, называйте эпизоды `S01E01.mkv`, `S01E02.mkv` и т. д. Папки сериалов идут по имени, номера сезонов и серий сортируются как числа.
+
+Программа чередует одну серию с 30 минутами роликов. Последний ролик блока может быть обрезан и продолжится в следующем блоке того же дня. На границе суток незавершённая серия продолжается со своей позиции, завершённая — сменяется следующей. Повторная подготовка одной даты использует позицию из предыдущих суток. Когда все серии закончились или папка пуста, оставшееся время заполняется роликами. После добавления новых файлов нажмите «Подготовить программу» или дождитесь подготовки в 01:00.
+
+Предложения RuTracker для Relax фильтруются по названиям публикаций: русские мелодрамы, женские передачи и программы о здоровье. Отобранные вручную темы сохраняются. Метки в названии могут быть неполными, поэтому часть подходящих публикаций может отсутствовать.

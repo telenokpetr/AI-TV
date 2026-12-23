@@ -1,3 +1,4 @@
+const appBase = document.querySelector('meta[name="app-base"]')?.content || "";
 let channel = "my";
 let generation = 0;
 let loading = false;
@@ -11,6 +12,7 @@ const sourceNames = {
   vk_community: "VK · видео паблика",
   vk_video: "VK Video · ролик",
   local: "Локальная папка",
+  local_series: "Сериал · серии по порядку",
 };
 
 function toast(message, isError = false) {
@@ -24,8 +26,8 @@ function toast(message, isError = false) {
 
 async function api(path, options = {}) {
   const headers = { Accept: "application/json", ...(options.headers || {}) };
-  if (options.body) headers["Content-Type"] = "application/json";
-  const response = await fetch(path, { ...options, headers });
+  if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+  const response = await fetch(appBase + path, { ...options, headers });
   const text = await response.text();
   let data = null;
   if (text) {
@@ -39,8 +41,10 @@ async function api(path, options = {}) {
 }
 
 function formatBytes(value) {
+  if (value < 1024) return `${Math.round(value)} Б`;
+  if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} КБ`;
   if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} ГБ`;
-  return `${(value / 1024 ** 2).toFixed(0)} МБ`;
+  return `${(value / 1024 ** 2).toFixed(1)} МБ`;
 }
 
 function formatDuration(value) {
@@ -237,14 +241,99 @@ function renderSystem(system) {
   });
 }
 
+let downloadSnapshot = "";
+const downloadStates = {starting:"Запуск",downloading:"Скачивание",processing:"Обработка",
+  checking:"Проверка",copying:"Перенос в Series",ready:"Готово",error:"Ошибка",
+  paused:"Остановлено",waiting:"Ожидание",imported:"В Series · раздача остановлена"};
+async function loadDownloads() {
+  const target = channel;
+  try {
+    const jobs = await api(`/api/channels/${target}/downloads`);
+    if (target !== channel) return;
+    const snapshot = JSON.stringify(jobs);
+    if (snapshot === downloadSnapshot) return;
+    downloadSnapshot = snapshot;
+    const root = document.querySelector("#downloads");
+    root.replaceChildren();
+    for (const job of jobs) {
+      const row = document.createElement("div");
+      row.className = "download-row";
+      const title = document.createElement("strong");
+      title.textContent = job.title;
+      const meta = document.createElement("p");
+      meta.className = "row-meta";
+      const total = job.total ? ` / ${formatBytes(job.total)}` : "";
+      const speed = job.speed ? ` · ${formatBytes(job.speed)}/с` : "";
+      const eta = job.eta != null && job.eta > 0 ? ` · осталось ${formatDuration(job.eta)}` : "";
+      meta.textContent = `${job.provider} · ${downloadStates[job.state] || job.state} · ${formatBytes(job.downloaded)}${total}${speed}${eta}`;
+      const bar = document.createElement("progress");
+      bar.max = job.total || 1;
+      if (job.total) bar.value = Math.min(job.downloaded,job.total);
+      row.append(title, meta, bar);
+      if (job.provider === "torrent" && job.state !== "imported") {
+        const action = job.state === "paused" ? "start" : "stop";
+        row.append(actionButton(action === "start" ? "Продолжить" : "Остановить", async () => {
+          await api(`/api/torrents/${job.id.slice(8)}/control`, {method: "POST", body: JSON.stringify({action})});
+          downloadSnapshot = "";
+        }));
+      }
+      if (job.error) {
+        const error = document.createElement("p");
+        error.className = "download-error";
+        error.textContent = job.error;
+        row.append(error);
+      }
+      root.append(row);
+    }
+    if (!jobs.length) root.textContent = "Загрузок пока нет. Скачайте ролик по ссылке или добавьте торрент в категорию iptv-my-series.";
+  } catch (error) { if (target === channel) toast(error.message,true); }
+}
+document.querySelector("#download-form").addEventListener("submit",event => {
+  event.preventDefault();
+  const target=channel;
+  const form=event.currentTarget;
+  const button=form.querySelector("button");
+  const values=Object.fromEntries(new FormData(form));
+  button.disabled=true;
+  perform(async () => {
+    await api(`/api/channels/${target}/downloads`, {method:"POST",body:JSON.stringify(values)});
+    form.reset();
+    toast(`Ролик готов для ${channelNames[target]}`);
+    const results=await api("/api/jobs/prepare-cached",{method:"POST"});
+    if (results[target]?.status === "error") throw new Error(results[target].error);
+    await loadDownloads();
+  }).finally(()=>{button.disabled=false;});
+});
+document.querySelector("#torrent-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const file = form.querySelector('input[type="file"]').files[0];
+  const magnet = form.querySelector('input[name="magnet"]').value.trim();
+  const button = form.querySelector("button");
+  button.disabled = true;
+  perform(async () => {
+    if (!file && !magnet) throw new Error("Выберите .torrent или вставьте magnet-ссылку");
+    await api("/api/torrents", file
+      ? {method: "POST", headers: {"Content-Type": "application/x-bittorrent"}, body: file}
+      : {method: "POST", body: JSON.stringify({magnet})});
+    form.reset();
+    toast("Раздача добавлена в сериалы My");
+  }).finally(() => {button.disabled = false;});
+});
+setInterval(()=>{if (!document.hidden) loadDownloads();},2000);
+loadDownloads();
+
 let releaseRequest = 0;
 async function loadReleases() {
   const request = ++releaseRequest;
   const target = channel;
   const base = `/api/channels/${target}/releases`;
   try {
-    const { topics, library } = await api(base);
+    const { topics, library, account } = await api(base);
     if (request !== releaseRequest || target !== channel) return;
+    document.querySelector("#rutracker-account").textContent = account
+      ? (account.authenticated ? "Аккаунт RuTracker подключён" : "Обновите cookies для входа в RuTracker")
+      : "Публичные ленты RuTracker";
     const available = document.querySelector("#release-list");
     const shortlist = document.querySelector("#release-picks");
     available.replaceChildren();
@@ -341,6 +430,9 @@ document.querySelectorAll("[data-channel]").forEach((button) => {
   button.addEventListener("click", () => {
     if (button.dataset.channel === channel) return;
     channel = button.dataset.channel;
+    downloadSnapshot = "";
+    document.querySelector("#downloads").replaceChildren();
+    loadDownloads();
     document.querySelector("#release-discovery").open = false;
     document.querySelector("#release-shortlist").open = false;
     document.querySelector("#release-list").replaceChildren();
@@ -382,6 +474,10 @@ function updatePlaceholder() {
   if (recommendations) input.value = "https://www.youtube.com/feed/recommended";
   else if (input.readOnly) input.value = "";
   input.readOnly = recommendations;
+  if (document.querySelector('#source-form select[name="kind"]').value === "local_series") {
+    input.placeholder = "/media/Series";
+    return;
+  }
   input.placeholder = document.querySelector('#source-form select[name="kind"]').value === "local" ? `/media/${channelNames[channel]}` : "https://…";
 }
 document.querySelector('#source-form select[name="kind"]').addEventListener("change", updatePlaceholder);

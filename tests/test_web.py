@@ -46,6 +46,37 @@ def test_health_is_public(repo, tmp_path):
     assert client(repo, tmp_path).get("/health").json() == {"status": "ok"}
 
 
+def test_embedded_panel_uses_proxy_prefix(repo, tmp_path):
+    api = client(repo, tmp_path)
+    response = api.get("/", headers=auth() | {"X-Forwarded-Prefix": "/ai-tv"})
+    assert response.status_code == 200
+    assert 'content="/ai-tv"' in response.text
+    assert '/ai-tv/static/app.js' in response.text
+    assert response.headers["Content-Security-Policy"] == "frame-ancestors 'self'"
+    assert api.get("/static/app.js", headers={"X-Forwarded-Prefix": "/ai-tv"}).status_code == 200
+    assert api.get("/ai-tv/static/app.js", headers={"X-Forwarded-Prefix": "/ai-tv"}).status_code == 200
+
+
+def test_download_monitor_is_authenticated_and_channel_scoped(repo, tmp_path):
+    repo.update_download("a", "my", "youtube", "Video", "downloading", 100, 200, 50, 2)
+    repo.update_download("b", "kids", "vk", "Kids", "ready", 200, 200)
+    api = client(repo, tmp_path)
+    assert api.get("/api/channels/my/downloads").status_code == 401
+    jobs = api.get("/api/channels/my/downloads", headers=auth()).json()
+    assert [job["id"] for job in jobs] == ["a"]
+    assert jobs[0]["speed"] == 50 and jobs[0]["eta"] == 2
+    assert api.post("/api/channels/my/downloads", headers=auth(),
+                    json={"kind": "local", "url": "/private"}).status_code == 422
+
+
+def test_imported_torrents_cannot_be_restarted_from_panel(repo, tmp_path):
+    torrent_hash = "a" * 40
+    repo.update_download("torrent:" + torrent_hash, "my", "torrent", "Series", "imported")
+    result = client(repo, tmp_path).post(f"/api/torrents/{torrent_hash}/control",
+                                       headers=auth(), json={"action": "start"})
+    assert result.status_code == 409
+
+
 def test_api_requires_password(repo, tmp_path):
     api = client(repo, tmp_path)
 

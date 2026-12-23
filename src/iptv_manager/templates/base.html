@@ -3,9 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'">
-  <title>Менеджер эфира</title>
-  <link rel="stylesheet" href="/static/app.css">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'">
+  <meta name="app-base" content="{{ request.scope.get('root_path', '') }}">
+  <title>AI-TV — Менеджер эфира</title>
+  <link rel="icon" href="{{ request.scope.get('root_path', '') }}/static/icon.png" type="image/png">
+  <link rel="stylesheet" href="{{ request.scope.get('root_path', '') }}/static/app.css">
 </head>
-<body>{% block content %}{% endblock %}<script src="/static/app.js" defer></script></body>
+<body>{% block content %}{% endblock %}<script src="{{ request.scope.get('root_path', '') }}/static/app.js" defer></script></body>
 </html>

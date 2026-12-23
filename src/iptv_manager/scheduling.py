@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 from datetime import datetime
 
@@ -72,3 +73,72 @@ def advance_queue(items: list[MediaItem], program: Program) -> list[MediaItem]:
         return []
     consumed = min(len(program.entries), len(items))
     return items[consumed:] + items[:consumed]
+
+
+def episode_order(path: str):
+    """S01E2 sorts before S01E10. Folder names determine the series order."""
+    return tuple((1, int(part)) if part.isdigit() else (0, part.casefold())
+                 for part in re.split(r"(\d+)", path))
+
+
+def build_mixed_program(channel, episodes, videos, start_at, previous=None):
+    """Episodes are (original path, validated media item) pairs."""
+    episodes = sorted(episodes, key=lambda pair: episode_order(pair[0]))
+    if any(item.duration <= 0 for _, item in episodes) or any(v.duration <= 0 for v in videos):
+        raise ValueError("media durations must be positive")
+    cursor = previous.series_cursor if previous else None
+    source_offset = previous.series_offset if previous else 0.0
+    cursor_offset = source_offset
+    block_remaining = previous.youtube_remaining if previous else 0.0
+    seen = set((previous.series_seen or ()) if previous else ())
+    if cursor and previous and previous.series_seen is None:
+        # Migrate programs saved before the completed-episode list was introduced.
+        seen.update(path for path, _ in episodes if episode_order(path) < episode_order(cursor))
+    for path, item in episodes:
+        if path == cursor and source_offset >= item.duration:
+            seen.add(path)
+    episodes = [(path, item) for path, item in episodes if path not in seen]
+    if cursor and any(path == cursor for path, _ in episodes):
+        episodes.sort(key=lambda pair: (pair[0] != cursor, episode_order(pair[0])))
+    else:
+        source_offset = 0.0
+    episode_index = 0
+
+    entries = []
+    elapsed = 0.0
+    video_index = 0
+    video_offset = 0.0
+    while elapsed < DAY:
+        play_episode = episode_index < len(episodes) and (block_remaining <= 0 or not videos)
+        if play_episode:
+            path, item = episodes[episode_index]
+            available = item.duration - source_offset
+            duration = min(available, DAY - elapsed)
+            entries.append(ScheduleEntry(item.id, item.title, item.path, elapsed, duration, source_offset))
+            elapsed += duration
+            cursor = path
+            source_offset += duration
+            cursor_offset = source_offset
+            if duration >= available:
+                seen.add(path)
+                episode_index += 1
+                block_remaining = 1800.0
+                # Save the completed episode offset until another episode starts.
+                if elapsed < DAY and episode_index < len(episodes):
+                    source_offset = 0.0
+        else:
+            if not videos:
+                raise ValueError("Добавьте ролики YouTube для заполнения суток после серий")
+            item = videos[video_index % len(videos)]
+            available = item.duration - video_offset
+            block_limit = block_remaining if episode_index < len(episodes) else DAY
+            duration = min(available, block_limit, DAY - elapsed)
+            entries.append(ScheduleEntry(item.id, item.title, item.path, elapsed, duration, video_offset))
+            elapsed += duration
+            block_remaining = max(0.0, block_remaining - duration)
+            video_offset += duration
+            if duration >= available:
+                video_index += 1
+                video_offset = 0.0
+    return Program(channel, start_at, tuple(entries), cursor, cursor_offset, block_remaining,
+                   tuple(sorted(seen, key=episode_order)))

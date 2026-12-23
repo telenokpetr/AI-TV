@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     tvh_stream_url: str = "http://localhost:9981"
     tvh_xmltv_socket: str = "/tvh/epggrab/xmltv.sock"
     cookie_file: Path | None = None
+    qbittorrent_url: str | None = None
+    qbittorrent_credentials: Path = Path("/data/qbittorrent.json")
     min_free_bytes: int = Field(default=5 * 1024**3, ge=0)
     stall_timeout: float = Field(default=15, gt=0)
 

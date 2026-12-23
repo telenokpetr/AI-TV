@@ -118,3 +118,37 @@ def test_release_is_only_queued_after_selecting_a_file(repo, tmp_path):
     repo.pick_release("my",1,"x")
     assert repo.list_ready_media("my")[0].id == "x"
     assert not repo.list_ready_media("kids")
+
+
+def test_relax_filters_russian_melodrama_and_womens_health_shows(repo):
+    from iptv_manager.releases import suitable_for_relax
+    assert suitable_for_relax(22,"Фильм [2026, мелодрама]")
+    assert suitable_for_relax(9,"Сериал [мелодрама]")
+    assert not suitable_for_relax(313,"Foreign movie [мелодрама]")
+    assert not suitable_for_relax(9,"Сериал [детектив]")
+    assert suitable_for_relax(24,"Модный приговор")
+    assert suitable_for_relax(2139,"Жить здорово")
+    assert not suitable_for_relax(2139,"Вскрытие")
+    with repo.connect() as db:
+        db.execute("INSERT INTO release_topics VALUES (1,'Мелодрама','Фильм',datetime('now'))")
+        db.execute("INSERT INTO release_topics VALUES (2,'Боевик','Фильм',datetime('now'))")
+        db.execute("INSERT INTO relax_topics VALUES (1)")
+    assert [row["id"] for row in repo.releases_for("relax")] == [1]
+    repo.pick_release("relax",2)
+    assert {row["id"] for row in repo.releases_for("relax")} == {1,2}
+
+
+def test_rutracker_account_uses_logout_action_as_login_marker(tmp_path,monkeypatch):
+    from unittest.mock import MagicMock
+    from iptv_manager.releases import check_rutracker_account
+    cookie=tmp_path/"cookies.txt"
+    cookie.write_text("# Netscape HTTP Cookie File\n"
+                      ".rutracker.net\tTRUE\t/\tTRUE\t4102444800\tbb_session\ttest-session\n")
+    session=MagicMock()
+    session.__enter__.return_value=session
+    response=session.get.return_value
+    response.text='<img src="logout.gif" onclick="BB.logout()">'
+    monkeypatch.setattr("iptv_manager.releases.httpx.Client",lambda **kwargs:session)
+    assert check_rutracker_account(cookie)["authenticated"]
+    response.text='<img src="logout.gif">'
+    assert not check_rutracker_account(cookie)["authenticated"]

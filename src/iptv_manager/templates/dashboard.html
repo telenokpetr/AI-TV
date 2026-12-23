@@ -2,10 +2,15 @@
 {% block content %}
 <div class="shell">
   <header class="topbar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">▮▥</span><h1>Менеджер эфира</h1></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">▮▥</span><h1>AI-TV</h1></div>
     <div class="topbar-actions"><button class="primary" data-action="prepare">Подготовить программу</button></div>
   </header>
 
+  <nav class="app-links" aria-label="Разделы приложения">
+    <a href="#console">Эфир</a><a href="#downloads-title">Загрузки</a>
+    <a href="http://nas.home:8085/" target="_blank" rel="noopener">qBittorrent ↗</a>
+    <a href="#add-source-title">Источники и сериалы</a>
+  </nav>
   <nav class="channel-strip" aria-label="Каналы">
     <button data-channel="my" class="active" aria-pressed="true"><span class="channel-number">CH 01</span><span class="channel-name">My</span><span class="channel-caption">Личная подборка</span></button>
     <button data-channel="kids" aria-pressed="false"><span class="channel-number">CH 02</span><span class="channel-name">Kids</span><span class="channel-caption">Детский эфир</span></button>
@@ -34,7 +39,7 @@
         <section class="source-editor" aria-labelledby="add-source-title">
           <div class="section-heading"><div><p class="section-label">Следующая программа</p><h2 id="add-source-title">Добавить источник</h2></div><span class="schedule-note">Смена в 06:00</span></div>
           <form id="source-form">
-            <label><span>Тип источника</span><select name="kind"><option value="youtube_video">YouTube: ролик</option><option value="youtube_recommendations">YouTube: рекомендации</option><option value="youtube_playlist">YouTube: плейлист</option><option value="youtube_channel">YouTube: канал</option><option value="vk_community">VK: свежие видео паблика</option><option value="vk_video">VK Video: ролик</option><option value="local">Локальная папка</option></select></label>
+            <label><span>Тип источника</span><select name="kind"><option value="youtube_video">YouTube: ролик</option><option value="youtube_recommendations">YouTube: рекомендации</option><option value="youtube_playlist">YouTube: плейлист</option><option value="youtube_channel">YouTube: канал</option><option value="vk_community">VK: свежие видео паблика</option><option value="vk_video">VK Video: ролик</option><option value="local_series">Сериал: папка с сериями</option><option value="local">Локальная папка</option></select></label>
             <label class="url-field"><span>Ссылка или путь</span><input name="url" required placeholder="https://…" autocomplete="off"></label>
             <button class="primary" type="submit">Добавить</button>
           </form>
@@ -51,8 +56,26 @@
           <div id="media" class="rows"><p class="empty">Загрузка…</p></div>
           <details id="excluded" hidden><summary>Исключённые ролики</summary><div class="rows"></div></details>
         </section>
+        <section aria-labelledby="downloads-title">
+          <div class="section-heading"><h2 id="downloads-title">Загрузки</h2></div>
+          <form id="download-form">
+            <label>Сервис<select name="kind"><option value="youtube_video">YouTube</option><option value="vk_video">VK Video</option></select></label>
+            <label>Ссылка на ролик<input name="url" type="url" required placeholder="https://…" autocomplete="off"></label>
+            <button type="submit" class="primary">Скачать в канал</button>
+          </form>
+          <details class="torrent-add"><summary>Добавить сериал в My</summary>
+            <form id="torrent-form">
+              <label>Magnet-ссылка<input name="magnet" placeholder="magnet:?xt=urn:btih:…"></label>
+              <label>Или файл .torrent<input type="file" accept=".torrent"></label>
+              <button type="submit">Добавить раздачу</button>
+            </form>
+          </details>
+          <p class="form-note">Торренты для My выбирайте в категории iptv-my-series в qBittorrent. После проверки серии переносятся в Series, раздача остаётся остановленной. Новая программа выйдет в 06:00.</p>
+          <div id="downloads" class="rows" aria-live="polite"></div>
+        </section>
         <section aria-labelledby="release-title">
           <div class="section-heading"><h2 id="release-title">Новинки RuTracker</h2><button id="refresh-releases" type="button">Обновить</button></div>
+          <p id="rutracker-account" class="form-note"></p>
           <details id="release-discovery"><summary>Фильмы и сериалы</summary><div id="release-list" class="rows"></div></details>
           <details id="release-shortlist"><summary>Отобрано для канала</summary><div id="release-picks" class="rows"></div></details>
         </section>

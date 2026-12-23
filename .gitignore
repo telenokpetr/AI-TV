@@ -12,3 +12,8 @@ samples/
 *.db
 *.log
 .DS_Store
+
+secrets/
+backups/
+*.zip
+compose.override.yaml

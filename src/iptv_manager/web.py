@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
@@ -14,6 +15,8 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
 
 from iptv_manager.releases import refresh_releases
+from iptv_manager.torrent_import import QbittorrentClient, CATEGORY
+import json
 from iptv_manager.preparation import PreparationBusy
 from iptv_manager.domain import SourceKind, SourceSpec
 from iptv_manager.scheduling import locate_cyclic, locate_entry
@@ -49,6 +52,16 @@ def create_app(settings, repo, supervisor, hub, preparation):
     app = FastAPI(title="Local IPTV Manager")
     app.supervisor = supervisor
     app.preparation = preparation
+
+    @app.middleware("http")
+    async def embedded_prefix(request: Request, call_next):
+        if request.headers.get("x-forwarded-prefix") == "/ai-tv":
+            request.scope["root_path"] = "/ai-tv"
+            if not request.scope["path"].startswith("/ai-tv/"):
+                request.scope["path"] = "/ai-tv" + request.scope["path"]
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+        return response
 
     def require_auth(credentials: HTTPBasicCredentials = Depends(security)):
         valid = secrets.compare_digest(
@@ -153,12 +166,19 @@ def create_app(settings, repo, supervisor, hub, preparation):
 
     @app.post("/api/releases/refresh", dependencies=[Depends(require_auth)])
     def fetch_releases():
-        return refresh_releases(repo)
+        return refresh_releases(repo, settings.data_dir / "rutracker-cookies.txt")
 
     @app.get("/api/channels/{channel}/releases", dependencies=[Depends(require_auth)])
     def releases(channel: str):
         require_channel(channel)
-        return {"topics": repo.releases_for(channel), "library": repo.release_library()}
+        account = None
+        status = settings.data_dir / "rutracker-status.json"
+        if status.is_file():
+            try:
+                account = json.loads(status.read_text())
+            except (OSError, ValueError):
+                pass
+        return {"topics": repo.releases_for(channel), "library": repo.release_library(), "account": account}
 
     @app.post("/api/channels/{channel}/releases/{topic}", dependencies=[Depends(require_auth)])
     def select_release(channel: str, topic: int, media_id: str | None = None):
@@ -176,6 +196,103 @@ def create_app(settings, repo, supervisor, hub, preparation):
         require_channel(channel)
         repo.remove_pick(channel, topic)
         return {"selected": False}
+
+    @app.get("/api/channels/{channel}/downloads", dependencies=[Depends(require_auth)])
+    def downloads(channel: str):
+        require_channel(channel)
+        return repo.list_downloads(channel)
+
+    @app.post("/api/channels/{channel}/downloads", dependencies=[Depends(require_auth)])
+    async def download_video(channel: str, source: SourceInput):
+        require_channel(channel)
+        url = urlparse(source.url)
+        hosts = {"youtube_video": {"youtube.com","www.youtube.com","m.youtube.com","youtu.be"},
+                 "vk_video": {"vk.com","www.vk.com","m.vk.com","vkvideo.ru","www.vkvideo.ru"}}
+        if source.kind not in hosts or url.scheme not in {"http","https"} or url.hostname not in hosts[source.kind] or url.username:
+            raise HTTPException(422, "Добавьте ссылку на отдельный ролик YouTube или VK")
+        try:
+            ids = await asyncio.to_thread(preparation.download_one,
+                SourceSpec(None, channel, source.kind, source.url))
+        except PreparationBusy as error:
+            raise HTTPException(409, str(error)) from error
+        except Exception as error:
+            raise HTTPException(502, str(error)) from error
+        return {"downloaded": len(ids)}
+
+    @app.post("/api/jobs/prepare-cached", dependencies=[Depends(require_auth)])
+    async def prepare_cached():
+        now = datetime.now(ZoneInfo(settings.timezone))
+        next_start = now.replace(hour=6, minute=0, second=0, microsecond=0)
+        if next_start <= now:
+            next_start += timedelta(days=1)
+        try:
+            results = await asyncio.to_thread(preparation.prepare_cached, next_start)
+        except PreparationBusy as error:
+            raise HTTPException(409, str(error)) from error
+        return {key: {"status": "error", "error": str(value)} if isinstance(value, Exception)
+                else {"status": "ok", "entries": len(value.entries)}
+                for key, value in results.items()}
+
+    def qbit_client():
+        url = getattr(settings, "qbittorrent_url", None)
+        path = getattr(settings, "qbittorrent_credentials", None)
+        if not url or not path or not path.is_file():
+            raise HTTPException(503, "Интеграция qBittorrent не настроена")
+        try:
+            return QbittorrentClient(url, json.loads(path.read_text()))
+        except Exception as error:
+            raise HTTPException(502, "qBittorrent недоступен или отклонил вход") from error
+
+    @app.post("/api/torrents", dependencies=[Depends(require_auth)])
+    async def add_torrent(request: Request):
+        payload = bytearray()
+        async for part in request.stream():
+            payload.extend(part)
+            if len(payload) > 8 * 1024 * 1024:
+                raise HTTPException(413, "Файл torrent слишком большой")
+        data = {"category": CATEGORY, "savepath": "/data/downloads/complete/" + CATEGORY,
+                "autoTMM": "false"}
+        if request.headers.get("content-type", "").split(";")[0] == "application/x-bittorrent":
+            files = {"torrents": ("series.torrent", bytes(payload), "application/x-bittorrent")}
+        else:
+            try:
+                magnet = json.loads(payload)["magnet"]
+            except (ValueError, KeyError, TypeError):
+                raise HTTPException(422, "Укажите magnet-ссылку или файл torrent")
+            if not isinstance(magnet, str) or not magnet.startswith("magnet:?xt=urn:btih:") or len(magnet) > 32000:
+                raise HTTPException(422, "Некорректная magnet-ссылка")
+            data["urls"] = magnet
+            files = None
+
+        def submit():
+            client = qbit_client()
+            try:
+                return client.call("torrents/add", data, files=files)
+            finally:
+                client.http.close()
+        await asyncio.to_thread(submit)
+        return {"added": True}
+
+    @app.post("/api/torrents/{torrent_hash}/control", dependencies=[Depends(require_auth)])
+    def torrent_control(torrent_hash: str, command: ControlInput):
+        import re
+        if not re.fullmatch(r"[a-fA-F0-9]{40,64}", torrent_hash) or command.action not in {"start", "stop"}:
+            raise HTTPException(422, "Некорректная команда")
+        if command.action == "start" and any(j["id"] == "torrent:" + torrent_hash and j["state"] == "imported"
+                                              for j in repo.list_downloads("my")):
+            raise HTTPException(409, "Серии уже перенесены в медиатеку")
+        client = qbit_client()
+        try:
+            rows = client.call("torrents/info?hashes=" + torrent_hash)
+            if not rows or rows[0].get("category") != CATEGORY:
+                raise HTTPException(404, "Раздача сериала не найдена")
+            if command.action == "stop":
+                client.stop(torrent_hash)
+            else:
+                client.call("torrents/start", {"hashes": torrent_hash})
+        finally:
+            client.http.close()
+        return {"action": command.action}
 
     @app.get("/api/system", dependencies=[Depends(require_auth)])
     def system():

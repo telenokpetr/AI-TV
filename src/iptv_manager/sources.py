@@ -25,10 +25,12 @@ class YtDlpGateway:
         cache_dir: Path,
         cookie_file: Path | None = None,
         ydl_factory=YoutubeDL,
+        repo=None,
     ):
         self.cache_dir = cache_dir
         self.cookie_file = cookie_file
         self.ydl_factory = ydl_factory
+        self.repo = repo
 
     def _options(self, download: bool) -> dict:
         options = {
@@ -182,6 +184,22 @@ class YtDlpGateway:
                 "skip_download": False,
             }
         )
+        if self.repo:
+            last_update = 0.0
+            def progress(data):
+                nonlocal last_update
+                if data["status"] == "downloading" and time.monotonic() - last_update < 1:
+                    return
+                last_update = time.monotonic()
+                self.repo.update_download(
+                    f"video:{channel}:{key}", channel, video.origin, video.title,
+                    "downloading" if data["status"] == "downloading" else "processing",
+                    data.get("downloaded_bytes") or 0,
+                    data.get("total_bytes") or data.get("total_bytes_estimate"),
+                    data.get("speed"), data.get("eta"),
+                )
+            options["progress_hooks"] = [progress]
+            options["noprogress"] = True
         with self.ydl_factory(options) as ydl:
             data = ydl.extract_info(video.url, download=True)
             requested = data.get("requested_downloads") or []
@@ -240,6 +258,9 @@ class DownloadService:
                 )
                 continue
 
+            job = f"video:{source.channel}:{key}"
+            def report(state, **values):
+                self.repo.update_download(job, source.channel, video.origin, video.title, state, **values)
             existing = self.repo.media_by_source_url(video.url)
             if (
                 existing
@@ -248,18 +269,23 @@ class DownloadService:
             ):
                 self.repo.attach_media(source.channel, existing.id, recommended=recommended)
                 selected.append(existing.id)
+                report("ready", downloaded=existing.path.stat().st_size, total=existing.path.stat().st_size)
                 continue
 
+            report("starting")
             try:
                 item = self.gateway.download(video, source.channel, position)
             except Exception as error:
+                report("error", error=str(error))
                 if not recommended:
                     raise
                 self.repo.record_event(source.channel, "source_error", f"{video.url}: {error}")
                 continue
+            report("checking")
             try:
                 info = self.validator.validate(item.path)
             except Exception as error:
+                report("error", error=str(error))
                 self.quarantine.mkdir(parents=True, exist_ok=True)
                 item.path.replace(self.quarantine / item.path.name)
                 attempts_path.write_text(str(attempts + 1))
@@ -277,5 +303,6 @@ class DownloadService:
                     status="ready",
                 ), recommended=recommended,
             )
+            report("ready", downloaded=item.path.stat().st_size, total=item.path.stat().st_size)
             selected.append(item.id)
         return selected

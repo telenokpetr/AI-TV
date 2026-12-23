@@ -7,8 +7,9 @@ from pathlib import Path
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from iptv_manager.domain import SourceSpec
 from iptv_manager.media import ensure_audio_track
-from iptv_manager.scheduling import advance_queue, build_program
+from iptv_manager.scheduling import advance_queue, build_program, build_mixed_program
 
 
 class PreparationBusy(RuntimeError):
@@ -44,28 +45,37 @@ class PreparationService:
         finally:
             self._lock.release()
 
-    def prepare_channel(self, channel: str, now: datetime):
+    def prepare_channel(self, channel: str, now: datetime, *, refresh_external=True):
         with self._exclusive():
-            return self._prepare_channel(channel, now)
+            return self._prepare_channel(channel, now, refresh_external=refresh_external)
 
-    def _prepare_channel(self, channel: str, now: datetime):
+    def _prepare_channel(self, channel: str, now: datetime, *, refresh_external=True):
         try:
             self.normalized_dir.mkdir(parents=True, exist_ok=True)
             if shutil.disk_usage(self.normalized_dir).free < self.min_free_bytes:
                 raise RuntimeError("insufficient free space for preparation")
 
             recommended_ids = []
+            series_enabled = False
+            scanned_episodes = set()
             for source in self.repo.list_sources(channel):
                 try:
-                    if source.kind == "local":
+                    if source.kind in {"local", "local_series"}:
+                        if source.kind == "local_series":
+                            series_enabled = True
                         items = self.local.scan(channel, Path(source.url))
                         for item in items:
                             normalized = ensure_audio_track(item, self.normalized_dir)
                             self.repo.upsert_media(normalized)
+                            if source.kind == "local_series":
+                                self.repo.register_episode(channel, item.id, item.path)
+                                scanned_episodes.add(item.id)
                         for path, error in self.local.errors:
                             self.repo.record_event(
                                 channel, "local_media_invalid", f"{path}: {error}"
                             )
+                    elif not refresh_external:
+                        continue
                     elif source.kind in {"youtube_recommendations", "vk_community"}:
                         recommended_ids.extend(self.downloads.ingest(source))
                     else:
@@ -75,7 +85,8 @@ class PreparationService:
                         channel, "source_error", f"{source.url}: {error}"
                     )
 
-            self.repo.refresh_recommendation_ranks(channel, recommended_ids)
+            if refresh_external:
+                self.repo.refresh_recommendation_ranks(channel, recommended_ids)
             ready = [
                 ensure_audio_track(item, self.normalized_dir)
                 for item in self.repo.list_ready_media(channel)
@@ -87,7 +98,14 @@ class PreparationService:
                 rank = {key: i for i, key in enumerate(dict.fromkeys(recommended_ids))}
                 ready.sort(key=lambda item: rank.get(item.id, len(rank)))
             self.repo.reorder_media(channel, [item.id for item in ready])
-            program = build_program(channel, ready, now)
+            if series_enabled:
+                paths = self.repo.episode_paths(channel)
+                episodes = [(paths[item.id], item) for item in ready if item.id in scanned_episodes]
+                videos = [item for item in ready if item.id not in paths and item.origin == "youtube"]
+                previous = self.repo.latest_program(channel, now - timedelta(microseconds=1))
+                program = build_mixed_program(channel, episodes, videos, now, previous)
+            else:
+                program = build_program(channel, ready, now)
             self.repo.save_program(program)
             self.repo.record_event(
                 channel,
@@ -103,11 +121,22 @@ class PreparationService:
         with self._exclusive():
             return self._prepare_all(now)
 
-    def _prepare_all(self, now: datetime):
+    def download_one(self, source: SourceSpec):
+        with self._exclusive():
+            return self.downloads.ingest(source)
+
+    def prepare_cached(self, now: datetime):
+        with self._exclusive():
+            return self._prepare_all(now, refresh_external=False)
+
+    def _prepare_all(self, now: datetime, *, refresh_external=True):
         result = {}
         for channel in self.repo.list_channels():
             try:
-                result[channel.key] = self.prepare_channel(channel.key, now)
+                result[channel.key] = (
+                    self.prepare_channel(channel.key, now)
+                    if refresh_external else self.prepare_channel(channel.key, now, refresh_external=False)
+                )
             except Exception as error:
                 result[channel.key] = error
 

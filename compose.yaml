@@ -1,6 +1,7 @@
 services:
   controller:
     build: .
+    image: ${IPTV_CONTROLLER_IMAGE:-local-iptv-manager-controller:latest}
     environment:
       IPTV_ADMIN_USER: ${ADMIN_USER:?Set ADMIN_USER}
       IPTV_ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
@@ -8,6 +9,7 @@ services:
       IPTV_ENCODER: ${IPTV_ENCODER:-qsv}
       IPTV_TVH_STREAM_URL: http://${LAN_IP:?Set LAN_IP}:9981
       IPTV_COOKIE_FILE: ${IPTV_COOKIE_FILE:-}
+      IPTV_QBITTORRENT_URL: http://${LAN_IP:?Set LAN_IP}:8085
       TZ: ${TZ:-Europe/Saratov}
     volumes:
       - ./data:/data
@@ -30,6 +32,27 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+  torrent-importer:
+    image: ${IPTV_CONTROLLER_IMAGE:-local-iptv-manager-controller:latest}
+    profiles: ["torrents"]
+    command: ["python", "-m", "iptv_manager.torrent_import"]
+    healthcheck:
+      disable: true
+    environment:
+      IPTV_ADMIN_USER: ${ADMIN_USER:?Set ADMIN_USER}
+      IPTV_ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
+      QBITTORRENT_URL: http://${LAN_IP:?Set LAN_IP}:8085
+    volumes:
+      - ./data:/data
+      - ${MEDIA_ROOT:?Set MEDIA_ROOT}/Series:/series
+      - ${TORRENT_DOWNLOAD_ROOT:-/Volume1/media-data/downloads}:/downloads
+      - ./secrets/qbittorrent.json:/run/secrets/qbittorrent.json:ro
+    depends_on:
+      controller:
+        condition: service_healthy
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
   tvheadend:
     image: ghcr.io/tvheadend/tvheadend:latest
     command: ["-c", "/var/lib/tvheadend"]

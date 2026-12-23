@@ -43,12 +43,25 @@ CREATE TABLE IF NOT EXISTS programs(
     payload TEXT NOT NULL,
     PRIMARY KEY(channel, start_at)
 );
+CREATE TABLE IF NOT EXISTS series_media(
+    channel TEXT NOT NULL, id TEXT NOT NULL REFERENCES media_assets(id),
+    original_path TEXT NOT NULL, PRIMARY KEY(channel,id)
+);
 CREATE TABLE IF NOT EXISTS release_topics(
     id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, published TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS relax_topics(
+    topic INTEGER PRIMARY KEY REFERENCES release_topics(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS release_picks(
     channel TEXT NOT NULL REFERENCES channels(key), topic INTEGER NOT NULL REFERENCES release_topics(id),
     media_id TEXT REFERENCES media_assets(id), PRIMARY KEY(channel,topic)
+);
+CREATE TABLE IF NOT EXISTS download_jobs(
+    id TEXT PRIMARY KEY, channel TEXT NOT NULL, provider TEXT NOT NULL,
+    title TEXT NOT NULL, state TEXT NOT NULL, downloaded INTEGER NOT NULL DEFAULT 0,
+    total INTEGER, speed REAL, eta REAL, error TEXT,
+    updated TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS events(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -243,12 +256,51 @@ class Repository:
             row["position"],
         )
 
+    def update_download(self, job_id, channel, provider, title, state,
+                        downloaded=0, total=None, speed=None, eta=None, error=None):
+        with self.connect() as db:
+            db.execute("""INSERT INTO download_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET title=excluded.title,state=excluded.state,
+                downloaded=excluded.downloaded,total=excluded.total,speed=excluded.speed,
+                eta=excluded.eta,error=excluded.error,updated=excluded.updated""",
+                (job_id,channel,provider,title,state,downloaded,total,speed,eta,error,
+                 datetime.now(timezone.utc).isoformat()))
+
+    def seed_ready_downloads(self):
+        with self.connect() as db:
+            rows = db.execute("""SELECT a.*,c.channel FROM media_assets a JOIN channel_media c USING(id)
+                WHERE c.status='ready' AND a.origin IN ('youtube','vk')
+                AND NOT EXISTS (SELECT 1 FROM download_jobs d WHERE d.id='video:'||c.channel||':'||a.id)""").fetchall()
+        for row in rows:
+            path = Path(row["path"])
+            if path.is_file():
+                size = path.stat().st_size
+                self.update_download(f"video:{row['channel']}:{row['id']}",row["channel"],row["origin"],
+                                     row["title"],"ready",size,size)
+
+    def list_downloads(self, channel):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM download_jobs WHERE channel=? ORDER BY updated DESC LIMIT 100", (channel,))]
+
+    def register_episode(self, channel, item_id, original_path):
+        with self.connect() as db:
+            db.execute("""INSERT INTO series_media VALUES (?,?,?)
+                ON CONFLICT(channel,id) DO UPDATE SET original_path=excluded.original_path""",
+                (channel, item_id, str(original_path)))
+
+    def episode_paths(self, channel):
+        with self.connect() as db:
+            return {row["id"]: row["original_path"] for row in
+                    db.execute("SELECT id,original_path FROM series_media WHERE channel=?", (channel,))}
+
     def releases_for(self, channel):
         with self.connect() as db:
             rows = db.execute("""SELECT t.*, p.topic IS NOT NULL AS picked, p.media_id
                 FROM release_topics t LEFT JOIN release_picks p ON t.id=p.topic AND p.channel=?
-                WHERE p.topic IS NOT NULL OR julianday(t.published)>=julianday('now','-7 days')
-                ORDER BY t.published DESC, t.id DESC""", (channel,))
+                WHERE (p.topic IS NOT NULL OR julianday(t.published)>=julianday('now','-7 days'))
+                AND (?!='relax' OR p.topic IS NOT NULL OR t.id IN (SELECT topic FROM relax_topics))
+                ORDER BY t.published DESC, t.id DESC""", (channel, channel))
             return [dict(row) for row in rows]
 
     def release_library(self):
@@ -280,6 +332,10 @@ class Repository:
             {
                 "channel": program.channel,
                 "start_at": program.start_at.isoformat(),
+                "series_cursor": program.series_cursor,
+                "series_offset": program.series_offset,
+                "youtube_remaining": program.youtube_remaining,
+                "series_seen": program.series_seen,
                 "entries": [
                     {**asdict(entry), "path": str(entry.path)}
                     for entry in program.entries
@@ -315,7 +371,9 @@ class Repository:
             for entry in data["entries"]
         )
         return Program(
-            data["channel"], datetime.fromisoformat(data["start_at"]), entries
+            data["channel"], datetime.fromisoformat(data["start_at"]), entries,
+            data.get("series_cursor"), data.get("series_offset", 0.0), data.get("youtube_remaining", 0.0),
+            tuple(data["series_seen"]) if data.get("series_seen") is not None else None
         )
 
     def record_event(self, channel: str | None, kind: str, message: str):
