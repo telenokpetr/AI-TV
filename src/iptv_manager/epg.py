@@ -2,9 +2,7 @@ import socket
 from datetime import datetime, timezone
 from xml.etree.ElementTree import Element, SubElement, tostring
 
-from iptv_manager.domain import Program
-
-CHANNEL_NAMES = {"my": "My", "kids": "Kids", "relax": "Relax"}
+from iptv_manager.domain import CHANNEL_NAMES, Program
 
 
 def xmltv_time(value: datetime) -> str:

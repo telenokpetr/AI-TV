@@ -1,6 +1,6 @@
 import httpx
 
-CHANNELS = (("my", "My", 1), ("kids", "Kids", 2), ("relax", "Relax", 3))
+from iptv_manager.domain import CHANNELS
 
 
 def render_input_playlist(base_url: str) -> str:

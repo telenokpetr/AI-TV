@@ -3,8 +3,8 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
 import httpx
@@ -12,6 +12,20 @@ import httpx
 from iptv_manager.media import LocalScanner, MediaValidator
 
 CATEGORY = "iptv-my-series"
+CATEGORIES = {
+    CATEGORY: ("my", "/series"),
+    "iptv-my-movies": ("my", "/library/My/Movies"),
+    "iptv-relax-movies": ("relax", "/library/Relax/Movies"),
+    "iptv-relax-series": ("relax", "/library/Relax/Series"),
+    "iptv-relax-shows": ("relax", "/library/Relax/Shows"),
+    "iptv-kids-movies": ("kids", "/library/Kids/Movies"),
+    "iptv-kids-series": ("kids", "/library/Kids/Series"),
+    "iptv-kids-gaming": ("kids", "/library/Kids/Gaming"),
+}
+
+
+class QbittorrentAuthError(RuntimeError):
+    pass
 
 
 class QbittorrentClient:
@@ -20,13 +34,22 @@ class QbittorrentClient:
         self.credentials = credentials
         self.http = httpx.Client(base_url=self.base + "/api/v2/", timeout=20,
                                  headers={"Referer": self.base, "Origin": self.base})
-        self.login()
+        try:
+            # qBittorrent can authorize a configured LAN subnet without a password.
+            probe = self.http.get("app/version")
+            if probe.status_code != 200:
+                self.login()
+        except Exception:
+            self.http.close()
+            raise
 
     def login(self):
         response = self.http.post("auth/login", data=self.credentials)
+        if response.status_code in {401, 403}:
+            raise QbittorrentAuthError(f"qBittorrent: вход отклонён (HTTP {response.status_code})")
         response.raise_for_status()
         if response.content not in (b"Ok.", b""):
-            raise RuntimeError("qBittorrent отклонил данные входа")
+            raise QbittorrentAuthError("qBittorrent отклонил данные входа")
 
     def call(self, endpoint, data=None, files=None):
         response = self.http.get(endpoint) if data is None and files is None else self.http.post(endpoint, data=data, files=files)
@@ -88,7 +111,8 @@ def confined(root, relative):
 
 
 class TorrentImporter:
-    def __init__(self, client, repo, downloads, series, manifests, validator=None):
+    def __init__(self, client, repo, downloads, series, manifests, validator=None, *, channel="my", category=CATEGORY):
+        self.channel, self.category = channel, category
         self.client = client
         self.repo = repo
         self.downloads = downloads
@@ -113,19 +137,22 @@ class TorrentImporter:
             raise ValueError("Недопустимый идентификатор раздачи")
         path = self.manifests / (key + ".json")
         manifest = json.loads(path.read_text()) if path.exists() else None
-        if manifest and manifest["state"] == "imported":
-            return manifest.get("prepare_pending", False)
         job = "torrent:" + key
         name = torrent["name"]
         size = torrent.get("size") or 0
+        if manifest and manifest["state"] == "imported":
+            # Repair manifests written by versions which committed them before tagging.
+            if self.repo.download_state(job) != "imported":
+                self.finish(job, key, name, size)
+            return manifest.get("prepare_pending", False)
         if not manifest and (torrent.get("progress", 0) < 1 or torrent.get("amount_left", 1) != 0):
             state = "paused" if torrent["state"] in {"stoppedDL","pausedDL"} else "downloading"
-            self.repo.update_download(job,"my","torrent",name,state,
+            self.repo.update_download(job,self.channel,"torrent",name,state,
                 int(size * torrent.get("progress",0)),size,torrent.get("dlspeed"),torrent.get("eta"))
             return False
 
         self.client.stop(key)
-        self.repo.update_download(job,"my","torrent",name,"checking",size,size)
+        self.repo.update_download(job,self.channel,"torrent",name,"checking",size,size)
         if manifest is None:
             prefix = PurePosixPath("/data/downloads")
             save_path = PurePosixPath(torrent["save_path"])
@@ -141,14 +168,16 @@ class TorrentImporter:
             if not videos:
                 raise ValueError("В выбранной раздаче нет видеофайлов")
             plan = []
-            for file in videos:
+            sidecars = [f for f in files if f["priority"] > 0 and PurePosixPath(f["name"]).suffix.lower() == ".nfo"]
+            for file in videos + sidecars:
                 if file.get("progress",0) < 1:
                     raise ValueError("Серия ещё не полностью скачана")
                 source_relative = str(save_path.relative_to(prefix) / file["name"])
                 source = confined(self.downloads,source_relative)
                 if source.stat().st_size != file["size"]:
                     raise ValueError("Размер серии не совпадает с данными раздачи")
-                self.validator.validate(source)
+                if source.suffix.lower() in LocalScanner.extensions:
+                    self.validator.validate(source)
                 confined(self.series,file["name"])
                 plan.append({"source":source_relative,"target":file["name"],
                              "size":file["size"],"sha256":checksum(source)})
@@ -161,7 +190,7 @@ class TorrentImporter:
         staging = confined(self.series,".incoming-" + key)
         if not destination.exists():
             staging.mkdir(mode=0o700,exist_ok=True)
-            self.repo.update_download(job,"my","torrent",name,"copying",0,size)
+            self.repo.update_download(job,self.channel,"torrent",name,"copying",0,size)
             transferred = 0
             started = time.monotonic()
             for file in manifest["files"]:
@@ -177,7 +206,7 @@ class TorrentImporter:
                         transferred += len(chunk)
                         if time.monotonic() - last_update >= 1:
                             last_update = time.monotonic()
-                            self.repo.update_download(job,"my","torrent",name,"copying",
+                            self.repo.update_download(job,self.channel,"torrent",name,"copying",
                                 transferred,size,transferred/max(.1,last_update-started))
                     outgoing.flush()
                     os.fsync(outgoing.fileno())
@@ -206,27 +235,30 @@ class TorrentImporter:
                     raise ValueError("Исходная серия изменилась во время переноса")
                 source.unlink()
                 sync_directory(source.parent)
+        self.finish(job, key, name, size)
         manifest["state"] = "imported"
         self.save(path,manifest)
-        self.client.stop(key)
-        self.client.call("torrents/addTags", {"hashes":key, "tags":"iptv-imported"})
-        self.repo.update_download(job,"my","torrent",name,"imported",size,size)
         return True
 
+    def finish(self, job, key, name, size):
+        self.client.stop(key)
+        self.client.call("torrents/addTags", {"hashes":key, "tags":"iptv-imported"})
+        self.repo.update_download(job,self.channel,"torrent",name,"imported",size,size)
+
     def tick(self):
-        rows = self.client.call("torrents/info?category=" + CATEGORY)
+        rows = self.client.call("torrents/info?category=" + self.category)
         pending = any(
             (data := json.loads(path.read_text())).get("prepare_pending",False)
             and data["state"] == "imported"
             for path in self.manifests.glob("*.json")
         )
         for torrent in rows:
-            if torrent.get("category") != CATEGORY:
+            if torrent.get("category") != self.category:
                 continue
             try:
                 pending = self.process(torrent) or pending
             except Exception as error:
-                self.repo.update_download("torrent:"+torrent["hash"],"my","torrent",
+                self.repo.update_download("torrent:"+torrent["hash"],self.channel,"torrent",
                     torrent["name"],"error",error=str(error))
         return pending
 
@@ -248,32 +280,63 @@ def main():
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     repo = Repository(settings.data_dir / "db" / "manager.db")
     repo.init_schema()
+    failures = 0
+    last_error = None
+    status_path = settings.data_dir / "torrent-import-status.json"
     while True:
+        delay = 30
         client = None
         try:
-            credentials = json.loads(Path("/run/secrets/qbittorrent.json").read_text())
+            credentials = json.loads(settings.qbittorrent_credentials.read_text()) if settings.qbittorrent_credentials.is_file() else {}
             client = QbittorrentClient(os.environ["QBITTORRENT_URL"],credentials)
             categories = client.call("torrents/categories")
-            if CATEGORY not in categories:
-                client.call("torrents/createCategory", {"category":CATEGORY,
-                    "savePath":"/data/downloads/complete/" + CATEGORY})
-            importer = TorrentImporter(client,repo,Path("/downloads"),Path("/series"),
-                                       settings.data_dir / "torrent-imports")
-            if importer.tick():
+            pending = []
+            for category, (channel, target) in CATEGORIES.items():
+                if category not in categories:
+                    client.call("torrents/createCategory", {"category": category,
+                        "savePath": "/data/downloads/complete/" + category})
+                manifests = settings.data_dir / "torrent-imports"
+                if category != CATEGORY:
+                    manifests = manifests / category
+                importer = TorrentImporter(client, repo, Path("/downloads"), Path(target), manifests,
+                                           channel=channel, category=category)
+                if importer.tick():
+                    pending.append(importer)
+            if pending:
                 from iptv_manager.access import AccessStore
                 response = httpx.post("http://controller:8000/api/jobs/prepare-cached",
-                    headers={'Authorization': 'Bearer ' + AccessStore(repo).worker_token()}, timeout=120)
+                    headers={'Authorization': 'Bearer ' + AccessStore(repo).worker_token()}, timeout=240)
                 response.raise_for_status()
                 result = response.json()
-                if result.get("my",{}).get("status") != "ok":
-                    raise RuntimeError(result.get("my",{}).get("error","Программа My не подготовлена"))
-                importer.prepared()
+                failed = []
+                for importer in pending:
+                    if result.get(importer.channel, {}).get("status") == "ok":
+                        importer.prepared()
+                    else:
+                        failed.append(importer.channel)
+                if failed:
+                    raise RuntimeError("Не подготовлены каналы: " + ", ".join(sorted(set(failed))))
+            if last_error:
+                repo.record_event("my", "torrent_import_recovered", "Подключение восстановлено")
+            last_error = None
+            failures = 0
         except Exception as error:
-            repo.record_event("my","torrent_import_error",str(error))
+            failures += 1
+            base = 900 if isinstance(error, QbittorrentAuthError) else 30
+            delay = min(3600, base * 2 ** min(failures - 1, 7))
+            message = str(error)
+            if message != last_error:
+                repo.record_event("my", "torrent_import_error", message)
+            last_error = message
         finally:
             if client is not None:
                 client.http.close()
-        time.sleep(30)
+        status = {"error": last_error, "failures": failures,
+                  "next_check": (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat()}
+        temp = status_path.with_suffix(".tmp")
+        temp.write_text(json.dumps(status))
+        temp.replace(status_path)
+        time.sleep(delay)
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ def test_next_program_start_uses_next_six_am():
 
 
 async def test_main_starts_three_workers_and_cleans_up(monkeypatch, tmp_path):
-    settings = Settings = SimpleNamespace(
+    settings = SimpleNamespace(
         admin_user="admin",
         admin_password="secret",
         data_dir=tmp_path / "data",

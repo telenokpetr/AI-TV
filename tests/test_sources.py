@@ -73,7 +73,7 @@ def test_cookie_file_is_passed_as_snapshot_without_being_logged(tmp_path):
 
     snapshot = Path(captured[0]["cookiefile"])
     assert snapshot != cookie
-    assert snapshot.read_text() == cookie.read_text()
+    assert not snapshot.exists()
     assert "cookiefile" not in repr(ydl.extract_info.call_args)
 
 

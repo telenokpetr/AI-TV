@@ -1,5 +1,7 @@
 import hashlib
 import os
+import tempfile
+from contextlib import contextmanager
 import re
 import time
 from dataclasses import dataclass, replace
@@ -40,16 +42,32 @@ class YtDlpGateway:
             "extract_flat": not download,
             "skip_download": not download,
         }
+        deno = self.cache_dir.parent / "bin" / "deno"
+        if deno.is_file():
+            options["remote_components"] = {"ejs:github"}
+            options["js_runtimes"] = {"deno": {"path": str(deno)}}
         if self.cookie_file:
             options["cookiefile"] = self._cookie_snapshot()
         return options
+
+    @contextmanager
+    def _session(self, options):
+        try:
+            with self.ydl_factory(options) as ydl:
+                yield ydl
+        finally:
+            cookie = options.get("cookiefile")
+            if cookie:
+                Path(cookie).unlink(missing_ok=True)
 
     def _cookie_snapshot(self, cookie_file: Path | None = None) -> str:
         # yt-dlp saves its cookie jar on close; never let it rewrite the
         # user's original export (it drops session/login cookies there).
         source = Path(cookie_file or self.cookie_file)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        target = self.cache_dir / f".cookies-{os.getpid()}.txt"
+        fd, name = tempfile.mkstemp(prefix=".cookies-", suffix=".txt", dir=self.cache_dir)
+        os.close(fd)
+        target = Path(name)
         target.write_bytes(source.read_bytes())
         target.chmod(0o600)
         return str(target)
@@ -59,7 +77,7 @@ class YtDlpGateway:
             return self.recommendations()
         if source.kind == "vk_community":
             return self.community_videos(source.url)
-        with self.ydl_factory(self._options(False)) as ydl:
+        with self._session(self._options(False)) as ydl:
             data = ydl.extract_info(source.url, download=False)
         origin: Origin = (
             "vk"
@@ -96,7 +114,7 @@ class YtDlpGateway:
         feed = f"https://vk.com/video/@{match[1]}?section=uploaded"
         options = {**self._options(False), "extract_flat": False, "playlistend": 24,
                    "ignoreerrors": True}
-        with self.ydl_factory(options) as ydl:
+        with self._session(options) as ydl:
             data = ydl.extract_info(feed, download=False)
             if not data:
                 raise ValueError("Не удалось получить видео паблика VK")
@@ -133,8 +151,8 @@ class YtDlpGateway:
             **self._options(False), "lazy_playlist": True,
             "extractor_args": {"youtubetab": {"approximate_date": ["true"]}},
         }
-        with self.ydl_factory({
-            **options, "cookiefile": self._cookie_snapshot(cookie), "playlistend": 60,
+        with self._session({
+            **options, "cookiefile": options.get("cookiefile") or self._cookie_snapshot(cookie), "playlistend": 60,
         }) as ydl:
             feed = self._follow_feed(ydl, ":ytrec")
             candidates = {}
@@ -146,7 +164,7 @@ class YtDlpGateway:
                 candidates.setdefault(entry["id"], entry)
         if not candidates:
             return []
-        with self.ydl_factory({**options, "cookiefile": self._cookie_snapshot(cookie)}) as ydl:
+        with self._session({**options, "cookiefile": self._cookie_snapshot(cookie)}) as ydl:
             try:
                 history = self._follow_feed(ydl, ":ythis")
             except Exception:
@@ -167,6 +185,34 @@ class YtDlpGateway:
                         entry.get("title") or entry["id"], "youtube")
             for entry in ordered[:12]
         ]
+
+    def gaming_candidates(self, queries, games, unsuitable):
+        result = {}
+        options = {**self._options(False), "playlistend": 20, "socket_timeout": 10,
+                   "retries": 1, "extractor_retries": 1, "ignoreerrors": True}
+        with self._session(options) as ydl:
+            for query in queries:
+                data = ydl.extract_info("ytsearch20:" + query, download=False)
+                if data is None:
+                    raise RuntimeError("YouTube: не удалось получить каталог")
+                for entry in data.get("entries") or []:
+                    if not entry:
+                        continue
+                    title = entry.get("title") or ""
+                    key = entry.get("id") or ""
+                    duration = entry.get("duration") or 0
+                    views = entry.get("view_count") or 0
+                    if (not re.fullmatch(r"[A-Za-z0-9_-]{11}", key) or entry.get("is_live")
+                            or entry.get("live_status") in {"is_live", "is_upcoming"}
+                            or (entry.get("age_limit") or 0) > 0 or not 300 <= duration <= 2700
+                            or views < 10000 or not games.search(title) or unsuitable.search(title)):
+                        continue
+                    result[key] = {"id": "youtube:" + key, "provider_id": key, "title": title,
+                                   "original_title": "", "kind": "gaming", "source": "YouTube",
+                                   "url": "https://www.youtube.com/watch?v=" + key,
+                                   "rating": None, "votes": None, "views": views, "duration": duration,
+                                   "score": views, "date": "", "age": None}
+        return sorted(result.values(), key=lambda item: item["score"], reverse=True)[:32]
 
     def download(
         self, video: SourceVideo, channel: str, position: int
@@ -200,7 +246,7 @@ class YtDlpGateway:
                 )
             options["progress_hooks"] = [progress]
             options["noprogress"] = True
-        with self.ydl_factory(options) as ydl:
+        with self._session(options) as ydl:
             data = ydl.extract_info(video.url, download=True)
             requested = data.get("requested_downloads") or []
             if requested and requested[0].get("filepath"):

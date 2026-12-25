@@ -1,12 +1,14 @@
 import argparse
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import uvicorn
 
 from iptv_manager.config import Settings
-from iptv_manager.domain import SourceSpec
+from iptv_manager.curation import CatalogGateway, CurationService
+from iptv_manager.domain import CHANNEL_NAMES, SourceSpec
+from iptv_manager.scheduling import next_program_start
 from iptv_manager.media import LocalScanner, MediaValidator
 from iptv_manager.preparation import PreparationService, start_nightly_scheduler
 from iptv_manager.releases import refresh_releases
@@ -16,8 +18,7 @@ from iptv_manager.stream_hub import StreamHub
 from iptv_manager.supervisor import ChannelSupervisor
 from iptv_manager.web import create_app
 
-CHANNEL_KEYS = ("my", "kids", "relax")
-CHANNEL_NAMES = {"my": "My", "kids": "Kids", "relax": "Relax"}
+CHANNEL_KEYS = tuple(CHANNEL_NAMES)
 
 
 class ProgramProvider:
@@ -30,11 +31,6 @@ class ProgramProvider:
 
     def latest(self, channel: str, now: datetime):
         return self.repo.latest_program(channel, now)
-
-
-def next_program_start(now: datetime) -> datetime:
-    target = now.replace(hour=6, minute=0, second=0, microsecond=0)
-    return target if target > now else target + timedelta(days=1)
 
 
 async def main(host: str = "0.0.0.0", port: int = 8000):
@@ -68,6 +64,10 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
         settings.min_free_bytes,
         settings.tvh_xmltv_socket,
     )
+    curation = CurationService(
+        repo, CatalogGateway(getattr(settings, "curation_integrations", settings.data_dir / "curation-integrations.json"), gateway),
+        validator, settings.media_dir / "Library", settings.timezone, preparation,
+    )
     zone = ZoneInfo(settings.timezone)
     scheduler = start_nightly_scheduler(
         preparation,
@@ -77,6 +77,10 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
     scheduler.add_job(refresh_releases, "cron", hour=0, minute=45,
                       args=[repo, settings.data_dir / "rutracker-cookies.txt"],
                       id="rutracker-releases", coalesce=True, max_instances=1)
+    scheduler.add_job(curation.refresh, "cron", hour=0, minute=15,
+                      id="content-curation", coalesce=True, max_instances=1)
+    scheduler.add_job(curation.reconcile, "interval", minutes=15,
+                      id="library-admission", coalesce=True, max_instances=1)
     supervisor = ChannelSupervisor(
         StreamHub(),
         settings.data_dir / "schedules",
@@ -89,7 +93,7 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
             *(supervisor.start(channel) for channel in CHANNEL_KEYS)
         )
         app = create_app(
-            settings, repo, supervisor, supervisor.hub, preparation
+            settings, repo, supervisor, supervisor.hub, preparation, curation=curation
         )
         server = uvicorn.Server(
             uvicorn.Config(app, host=host, port=port, log_level="info", access_log=False)

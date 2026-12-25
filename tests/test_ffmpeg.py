@@ -68,3 +68,29 @@ def test_slate_produces_transport_stream():
     output = subprocess.run(command, capture_output=True, timeout=15, check=True).stdout
     assert len(output) >= 188 * 3
     assert all(output[offset] == 0x47 for offset in range(0, len(output), 188))
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg unavailable")
+def test_independent_decoders_preserve_frames_across_codecs(tmp_path):
+    import json
+    from iptv_manager.supervisor import TransportTracks
+    streams = []
+    for index, codec in enumerate(["libx264", "mpeg4"]):
+        clip = tmp_path / f"{index}.mkv"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        "testsrc2=size=128x72:rate=25", "-f", "lavfi", "-i",
+                        "anullsrc=r=48000:cl=stereo", "-t", "1",
+                        "-c:v", codec, "-c:a", "aac", str(clip)], check=True)
+        entry = ScheduleEntry(str(index), str(index), clip, index, 1)
+        result = subprocess.run(FFmpegCommandBuilder().play_entry(entry, 0, "software"),
+                                capture_output=True, timeout=15, check=True)
+        tracks = TransportTracks()
+        tracks.feed(result.stdout)
+        assert tracks.last["video"] is not None
+        assert tracks.last["audio"] is not None
+        streams.append(result.stdout)
+    result = subprocess.run(["ffprobe", "-v", "quiet", "-f", "mpegts", "-count_frames",
+                             "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames",
+                             "-of", "json", "pipe:0"], input=b"".join(streams),
+                            capture_output=True, timeout=10, check=True)
+    assert int(json.loads(result.stdout)["streams"][0]["nb_read_frames"]) == 50

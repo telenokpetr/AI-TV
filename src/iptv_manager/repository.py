@@ -1,11 +1,12 @@
 import json
 import sqlite3
 from contextlib import contextmanager
+from functools import lru_cache
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from iptv_manager.domain import Channel, MediaItem, Program, ScheduleEntry, SourceSpec
+from iptv_manager.domain import CHANNELS, Channel, MediaItem, Program, ScheduleEntry, SourceSpec
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS access_settings(
@@ -78,6 +79,21 @@ CREATE TABLE IF NOT EXISTS events(
     kind TEXT NOT NULL,
     message TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS curation_policies(channel TEXT PRIMARY KEY, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS curation_candidates(
+    channel TEXT NOT NULL, id TEXT NOT NULL, source_group TEXT NOT NULL,
+    payload TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+    excluded INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL,
+    PRIMARY KEY(channel,id)
+);
+CREATE TABLE IF NOT EXISTS curation_links(
+    channel TEXT NOT NULL, candidate TEXT NOT NULL, media_id TEXT NOT NULL REFERENCES media_assets(id),
+    PRIMARY KEY(channel,candidate,media_id)
+);
+CREATE TABLE IF NOT EXISTS curation_status(key TEXT PRIMARY KEY, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS curation_files(
+    id TEXT PRIMARY KEY REFERENCES media_assets(id), size INTEGER NOT NULL, modified INTEGER NOT NULL
+);
 """
 
 
@@ -87,7 +103,7 @@ class Repository:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path)
+        db = sqlite3.connect(self.path, timeout=15)
         db.execute("PRAGMA foreign_keys=ON")
         db.row_factory = sqlite3.Row
         try:
@@ -103,7 +119,7 @@ class Repository:
             db.execute("BEGIN IMMEDIATE")
             db.executemany(
                 "INSERT OR IGNORE INTO channels VALUES (?, ?, ?)",
-                [("my", "My", 1), ("kids", "Kids", 2), ("relax", "Relax", 3)],
+                CHANNELS,
             )
 
             columns = {row["name"] for row in db.execute("PRAGMA table_info(channel_media)")}
@@ -123,6 +139,109 @@ class Repository:
                 Channel(**dict(row))
                 for row in db.execute("SELECT * FROM channels ORDER BY number")
             ]
+
+    def curation_policy(self, channel):
+        with self.connect() as db:
+            row = db.execute("SELECT payload FROM curation_policies WHERE channel=?", (channel,)).fetchone()
+            return json.loads(row[0]) if row else {}
+
+    def save_curation_policy(self, channel, policy):
+        with self.connect() as db:
+            db.execute("INSERT INTO curation_policies VALUES (?,?) ON CONFLICT(channel) DO UPDATE SET payload=excluded.payload",
+                       (channel, json.dumps(policy)))
+
+    def replace_candidates(self, channel, group, items):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE curation_candidates SET active=0 WHERE channel=? AND source_group=?", (channel, group))
+            db.executemany("""INSERT INTO curation_candidates(channel,id,source_group,payload,updated)
+                VALUES (?,?,?,?,?) ON CONFLICT(channel,id) DO UPDATE SET source_group=excluded.source_group,
+                payload=excluded.payload,updated=excluded.updated,active=1""",
+                [(channel, item["id"], group, json.dumps(item, ensure_ascii=False), datetime.now(timezone.utc).isoformat())
+                 for item in items])
+
+    def list_candidates(self, channel):
+        with self.connect() as db:
+            rows = db.execute("""SELECT c.*,count(l.media_id) AS files FROM curation_candidates c
+                LEFT JOIN curation_links l ON l.channel=c.channel AND l.candidate=c.id
+                WHERE c.channel=? GROUP BY c.channel,c.id HAVING c.active=1 OR count(l.media_id)>0""", (channel,))
+            return [json.loads(r["payload"]) | {"active": bool(r["active"]), "excluded": bool(r["excluded"]),
+                                               "files": r["files"], "updated": r["updated"]} for r in rows]
+
+    def exclude_candidate(self, channel, candidate, excluded):
+        with self.connect() as db:
+            updated = db.execute("UPDATE curation_candidates SET excluded=? WHERE channel=? AND id=?",
+                                 (int(excluded), channel, candidate))
+            if not updated.rowcount:
+                raise KeyError(candidate)
+            changed = db.execute("""UPDATE channel_media SET status=? WHERE channel=? AND id IN
+                (SELECT media_id FROM curation_links WHERE channel=? AND candidate=?)""",
+                ("excluded" if excluded else "ready", channel, channel, candidate))
+            if changed.rowcount:
+                db.execute("""INSERT INTO curation_status VALUES ('pending_prepare','true')
+                    ON CONFLICT(key) DO UPDATE SET payload='true'""")
+
+    def admit_curated_media(self, item, candidate, *, automatic=False):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT payload,excluded FROM curation_candidates WHERE channel=? AND id=?",
+                             (item.channel, candidate)).fetchone()
+            if not row:
+                raise KeyError(candidate)
+            if row["excluded"]:
+                raise ValueError("Материал исключён из подбора")
+            policy = db.execute("SELECT payload FROM curation_policies WHERE channel=?", (item.channel,)).fetchone()
+            if automatic and policy and not json.loads(policy[0]).get("enabled", True):
+                return False
+            self._save_asset(db, item)
+            self._enqueue(db, item.channel, item.id, "ready")
+            updated = db.execute("INSERT OR IGNORE INTO curation_links VALUES (?,?,?)", (item.channel, candidate, item.id))
+            if json.loads(row["payload"])["kind"] in {"series", "show"}:
+                db.execute("INSERT OR IGNORE INTO series_media VALUES (?,?,?)", (item.channel, item.id, str(item.path)))
+            status = db.execute("SELECT status FROM channel_media WHERE channel=? AND id=?", (item.channel, item.id)).fetchone()[0]
+            if updated.rowcount and status == "ready":
+                db.execute("""INSERT INTO curation_status VALUES ('pending_prepare','true')
+                    ON CONFLICT(key) DO UPDATE SET payload='true'""")
+            return bool(updated.rowcount)
+
+    def curated_media(self, channel):
+        with self.connect() as db:
+            return {r["media_id"]: r["kind"] for r in db.execute("""SELECT l.media_id,
+                json_extract(c.payload,'$.kind') AS kind FROM curation_links l JOIN curation_candidates c
+                ON c.channel=l.channel AND c.id=l.candidate WHERE l.channel=? AND c.excluded=0""", (channel,))}
+
+    def candidate_links(self, channel):
+        with self.connect() as db:
+            return {(r[0], r[1]) for r in db.execute("SELECT candidate,media_id FROM curation_links WHERE channel=?", (channel,))}
+
+    def media_asset(self, item_id, channel):
+        with self.connect() as db:
+            row = db.execute("SELECT *,? AS channel,'ready' AS status,0 AS position FROM media_assets WHERE id=?",
+                             (channel, item_id)).fetchone()
+            return self._media(row) if row else None
+
+    def curation_state(self, key):
+        with self.connect() as db:
+            row = db.execute("SELECT payload FROM curation_status WHERE key=?", (key,)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def save_curation_state(self, key, value):
+        with self.connect() as db:
+            db.execute("INSERT INTO curation_status VALUES (?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload",
+                       (key, json.dumps(value, ensure_ascii=False)))
+
+    def library_fingerprints(self):
+        with self.connect() as db:
+            return {r["id"]: (r["size"], r["modified"]) for r in db.execute("SELECT * FROM curation_files")}
+
+    def save_library_asset(self, item, size, modified):
+        with self.connect() as db:
+            self._save_asset(db, item)
+            db.execute("INSERT INTO curation_files VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET size=excluded.size,modified=excluded.modified",
+                       (item.id, size, modified))
+            if db.execute("SELECT 1 FROM curation_links WHERE media_id=?", (item.id,)).fetchone():
+                db.execute("""INSERT INTO curation_status VALUES ('pending_prepare','true')
+                    ON CONFLICT(key) DO UPDATE SET payload='true'""")
 
     def add_source(self, source: SourceSpec) -> int:
         with self.connect() as db:
@@ -171,14 +290,18 @@ class Repository:
 
     def upsert_media(self, item: MediaItem, *, recommended=False):
         with self.connect() as db:
-            db.execute(
-                """INSERT INTO media_assets VALUES (?,?,?,?,?,?,?)
+            self._save_asset(db, item)
+            self._enqueue(db, item.channel, item.id, item.status, item.position, recommended=recommended)
+
+    @staticmethod
+    def _save_asset(db, item):
+        db.execute(
+            """INSERT INTO media_assets VALUES (?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET title=excluded.title, path=excluded.path,
                     duration=excluded.duration, has_audio=excluded.has_audio""",
-                (item.id, item.title, str(item.path), item.duration, item.origin,
-                 item.source_url, int(item.has_audio)),
-            )
-            self._enqueue(db, item.channel, item.id, item.status, item.position, recommended=recommended)
+            (item.id, item.title, str(item.path), item.duration, item.origin,
+             item.source_url, int(item.has_audio)),
+        )
 
     @staticmethod
     def _enqueue(db, channel, item_id, status, position=0, *, recommended=False):
@@ -289,6 +412,11 @@ class Repository:
                 self.update_download(f"video:{row['channel']}:{row['id']}",row["channel"],row["origin"],
                                      row["title"],"ready",size,size)
 
+    def download_state(self, job_id):
+        with self.connect() as db:
+            row = db.execute("SELECT state FROM download_jobs WHERE id=?", (job_id,)).fetchone()
+            return row[0] if row else None
+
     def list_downloads(self, channel):
         with self.connect() as db:
             return [dict(row) for row in db.execute(
@@ -369,7 +497,12 @@ class Repository:
             ).fetchone()
         if not row:
             return None
-        data = json.loads(row["payload"])
+        return self._decode_program(row["payload"])
+
+    @staticmethod
+    @lru_cache(maxsize=6)
+    def _decode_program(payload):
+        data = json.loads(payload)
         entries = tuple(
             ScheduleEntry(
                 entry["item_id"],
@@ -393,6 +526,7 @@ class Repository:
                 "INSERT INTO events(created_at,channel,kind,message) VALUES (?,?,?,?)",
                 (datetime.now(timezone.utc).isoformat(), channel, kind, message),
             )
+            db.execute("DELETE FROM events WHERE id <= last_insert_rowid() - 10000")
 
     def list_events(
         self, channel: str | None = None, limit: int = 100

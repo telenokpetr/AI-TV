@@ -8,6 +8,7 @@
 
   <nav class="app-links" aria-label="Разделы приложения">
     <a href="#console">Эфир</a><a href="#downloads-title">Загрузки</a>
+    <a href="#curation-title">Автоподбор</a>
     <a href="#torrent-form">Торренты</a>
     <a href="#add-source-title">Источники и сериалы</a>
     <a href="{{ request.scope.get('root_path', '') }}/clients">Клиенты IPTV</a>
@@ -38,6 +39,23 @@
 
     <div class="workspace">
       <div class="primary-column">
+        <section aria-labelledby="curation-title">
+          <div class="section-heading"><h2 id="curation-title">Автоподбор</h2><button id="refresh-curation" type="button">Обновить каталог</button></div>
+          <p id="curation-profile" class="form-note"></p>
+          <form id="curation-form">
+            <label>Минимальный рейтинг<input name="min_rating" type="number" min="0" max="10" step="0.1" required></label>
+            <label>Минимум голосов<input name="min_votes" type="number" min="0" max="1000000" required></label>
+            <label id="curation-years">Новинки за лет<input name="recent_years" type="number" min="1" max="10" required></label>
+            <label id="curation-age">Возраст до<input name="max_age" type="number" min="0" max="17" required></label>
+            <label class="curation-enabled"><input name="enabled" type="checkbox"> Добавлять готовые файлы автоматически</label>
+            <button type="submit">Сохранить правила</button>
+          </form>
+          <p class="form-note">Каталог обновляется в 00:15, готовые файлы проверяются каждые 15 минут. Скачивание выполняется вручную. Положите файлы в Library. Для точного распознавания используйте папки «Название (год) [tmdb-ID]», для сериалов — имена S01E01 и NFO. Новая программа выходит в 06:00.</p>
+          <button id="scan-library" type="button">Проверить готовые файлы</button>
+          <p id="curation-status" class="form-note" role="status"></p>
+          <p id="curation-location" class="form-note"></p>
+          <details id="curation-catalog"><summary>Рекомендации и файлы для эфира</summary><div id="curation-items" class="rows"></div></details>
+        </section>
         <section class="source-editor" aria-labelledby="add-source-title">
           <div class="section-heading"><div><p class="section-label">Следующая программа</p><h2 id="add-source-title">Добавить источник</h2></div><span class="schedule-note">Смена в 06:00</span></div>
           <form id="source-form">
@@ -45,7 +63,7 @@
             <label class="url-field"><span>Ссылка или путь</span><input name="url" required placeholder="https://…" autocomplete="off"></label>
             <button class="primary" type="submit">Добавить</button>
           </form>
-          <p class="form-note">Скачивание и проверка начнутся при подготовке. Текущий эфир при этом не меняется.</p>
+          <p class="form-note">Подготовка использует готовые файлы. Скачивание запускайте вручную. Текущий эфир меняется по расписанию.</p>
         </section>
 
         <section aria-labelledby="sources-title">
@@ -72,7 +90,7 @@
               <button type="submit">Добавить раздачу</button>
             </form>
           </details>
-          <p class="form-note">Торренты для My выбирайте в категории iptv-my-series в qBittorrent. После проверки серии переносятся в Series, раздача остаётся остановленной. Новая программа выйдет в 06:00.</p>
+          <p class="form-note">Скачивание запускайте вручную в qBittorrent. Категории iptv-my-movies, iptv-relax-movies, iptv-relax-series, iptv-relax-shows, iptv-kids-movies, iptv-kids-series и iptv-kids-gaming переносят готовые файлы в Library. Категория iptv-my-series сохраняет прежний импорт в Series. После переноса раздача остановлена. Новая программа выйдет в 06:00.</p>
           <div id="downloads" class="rows" aria-live="polite"></div>
         </section>
         <section aria-labelledby="release-title">

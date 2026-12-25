@@ -82,7 +82,8 @@ def test_admin_change_persists_without_reviving_environment_password(repo, tmp_p
     updated = api.post('/api/account', headers=headers(), json=payload)
     assert updated.status_code == 200
     playlist = updated.json()['playlist_url']
-    assert parse_qs(urlparse(playlist).query)['password'] == [payload['password']]
+    assert parse_qs(urlparse(playlist).query)['password'] != [payload['password']]
+    assert api.get('/iptv/playlist.m3u', params={'username':'owner', 'password':payload['password']}).status_code == 401
     restarted = make_client(repo, tmp_path)
     assert restarted.get('/api/account', headers=headers()).status_code == 401
     assert restarted.get(old_playlist).status_code == 401
@@ -103,6 +104,50 @@ def test_worker_auth_survives_admin_change_but_cannot_manage_clients(repo, tmp_p
     assert api.post('/api/jobs/prepare-cached', headers=service_headers).status_code == 200
     assert api.get('/api/clients', headers=service_headers).status_code == 401
     assert api.post('/api/jobs/prepare-cached', headers={'Authorization': 'Bearer wrong'}).status_code == 401
+
+
+def test_remembered_session_survives_browser_and_app_restart(repo, tmp_path):
+    api = make_client(repo, tmp_path)
+    response = api.get('/account', headers=headers())
+    cookie = response.headers['set-cookie']
+    assert 'HttpOnly' in cookie and 'SameSite=strict' in cookie
+    assert 'Max-Age=31536000' in cookie
+    token = api.cookies.get('ai_tv_session')
+    assert token and 'secret' not in token
+    reopened = make_client(repo, tmp_path)
+    reopened.cookies.set('ai_tv_session', token)
+    assert reopened.get('/').status_code == 200
+    assert reopened.get('/api/account').json()['username'] == 'admin'
+    embedded = reopened.get('/clients', headers={'X-Forwarded-Prefix': '/ai-tv'})
+    assert embedded.status_code == 200
+    assert 'Max-Age=31536000' in embedded.headers['set-cookie']
+    assert reopened.post('/api/clients', headers={'Origin': 'http://other-site'}).status_code == 403
+    with repo.connect() as db:
+        assert not db.execute('SELECT 1 FROM access_settings WHERE key LIKE ? OR value=?',
+                              ('%' + token + '%', token)).fetchone()
+
+
+def test_changed_password_revokes_remembered_sessions(repo, tmp_path):
+    api = make_client(repo, tmp_path)
+    api.get('/', headers=headers())
+    token = api.cookies.get('ai_tv_session')
+    assert api.post('/api/account', json={'username':'owner', 'current_password':'secret',
+                                         'password':'New-Password-12345'}).status_code == 200
+    assert AccessStore(repo).session_username(token) is None
+    assert AccessStore(repo).create_session('admin', 'secret') is None
+    assert api.get('/api/clients').status_code == 401
+
+
+def test_service_polling_does_not_create_browser_sessions(repo, tmp_path):
+    api = make_client(repo, tmp_path)
+    assert 'set-cookie' not in api.get('/api/account', headers=headers()).headers
+    with repo.connect() as db:
+        assert db.execute("SELECT count(*) FROM access_settings WHERE key LIKE 'session:%'").fetchone()[0] == 0
+    response = api.get('/account', headers=headers() | {'X-Forwarded-Proto':'https',
+                                                     'X-Forwarded-Prefix':'/ai-tv'})
+    assert response.status_code == 200 and 'Secure' in response.headers['set-cookie']
+    api.cookies.set('ai_tv_session', 'x' * 43)
+    assert api.get('/api/clients').status_code == 401
 
 
 def test_internal_stream_inputs_cannot_bypass_client_access(repo, tmp_path):

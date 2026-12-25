@@ -1,6 +1,7 @@
 import hashlib
 import json
 import subprocess
+import math
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -21,6 +22,7 @@ class MediaValidationError(RuntimeError):
 class MediaValidator:
     def __init__(self, runner=subprocess.run):
         self.runner = runner
+        self._validated = {}
 
     def inspect(self, path: Path) -> MediaInfo:
         result = self.runner(
@@ -45,7 +47,7 @@ class MediaValidator:
         streams = data.get("streams", [])
         if not any(stream.get("codec_type") == "video" for stream in streams):
             raise MediaValidationError("no video stream")
-        if duration <= 0:
+        if not math.isfinite(duration) or duration <= 0:
             raise MediaValidationError("duration must be positive")
         size_value = data["format"].get("size")
         size = int(size_value) if size_value is not None else path.stat().st_size
@@ -53,6 +55,10 @@ class MediaValidator:
         return MediaInfo(duration, size, has_audio)
 
     def validate(self, path: Path) -> MediaInfo:
+        stat = path.stat() if path.is_file() else None
+        key = (str(path.absolute()), stat.st_size, stat.st_mtime_ns) if stat else None
+        if key is not None and key in self._validated:
+            return self._validated[key]
         info = self.inspect(path)
         result = self.runner(
             [
@@ -78,6 +84,8 @@ class MediaValidator:
             raise MediaValidationError(
                 f"initial decode failed: {result.stderr.strip()}"
             )
+        if key is not None:
+            self._validated[key] = info
         return info
 
 
@@ -103,7 +111,7 @@ class LocalScanner:
                 continue
             try:
                 info = self.validator.validate(path)
-            except (MediaValidationError, OSError) as error:
+            except (MediaValidationError, OSError, subprocess.TimeoutExpired, ValueError) as error:
                 self.errors.append((path, str(error)))
                 continue
             key = hashlib.sha256(str(path).encode()).hexdigest()[:24]
@@ -131,6 +139,7 @@ def ensure_audio_track(
         return item
     cache_dir.mkdir(parents=True, exist_ok=True)
     output = cache_dir / f"{item.id}.mkv"
+    temporary = output.with_name(output.stem + ".pending.mkv")
     result = runner(
         [
             "ffmpeg",
@@ -154,7 +163,7 @@ def ensure_audio_track(
             "-t",
             str(item.duration),
             "-shortest",
-            str(output),
+            str(temporary),
         ],
         capture_output=True,
         text=True,
@@ -164,4 +173,5 @@ def ensure_audio_track(
         raise MediaValidationError(
             f"audio normalization failed: {result.stderr.strip()}"
         )
+    temporary.replace(output)
     return replace(item, path=output, has_audio=True)

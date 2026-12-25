@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     cookie_file: Path | None = None
     qbittorrent_url: str | None = None
     qbittorrent_credentials: Path = Path("/data/qbittorrent.json")
+    curation_integrations: Path = Path("/data/curation-integrations.json")
     min_free_bytes: int = Field(default=5 * 1024**3, ge=0)
     stall_timeout: float = Field(default=15, gt=0)
     internal_stream_networks: list[str] = ["127.0.0.0/8", "::1/128", "172.16.0.0/12"]

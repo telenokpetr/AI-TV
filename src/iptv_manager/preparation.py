@@ -56,7 +56,11 @@ class PreparationService:
                 raise RuntimeError("insufficient free space for preparation")
 
             recommended_ids = []
-            series_enabled = False
+            recommendations_ok = True
+            curated = self.repo.curated_media(channel)
+            curated_episodes = {key for key, kind in curated.items() if kind in {"series", "show"}}
+            features = {key for key, kind in curated.items() if kind == "movie"}
+            series_enabled = bool(curated_episodes)
             scanned_episodes = set()
             for source in self.repo.list_sources(channel):
                 try:
@@ -81,16 +85,22 @@ class PreparationService:
                     else:
                         self.downloads.ingest(source)
                 except Exception as error:
+                    if source.kind in {"youtube_recommendations", "vk_community"}:
+                        recommendations_ok = False
                     self.repo.record_event(
                         channel, "source_error", f"{source.url}: {error}"
                     )
 
-            if refresh_external:
+            if refresh_external and recommendations_ok:
                 self.repo.refresh_recommendation_ranks(channel, recommended_ids)
-            ready = [
-                ensure_audio_track(item, self.normalized_dir)
-                for item in self.repo.list_ready_media(channel)
-            ]
+            ready = []
+            for item in self.repo.list_ready_media(channel):
+                try:
+                    self.validator.validate(item.path)
+                    ready.append(ensure_audio_track(item, self.normalized_dir))
+                except Exception as error:
+                    self.repo.set_media_status(item.id, "error", channel)
+                    self.repo.record_event(channel, "media_invalid", f"{item.path}: {error}")
             previous = self.repo.latest_program(channel, now)
             if previous and previous.start_at < now:
                 ready = advance_queue(ready, previous)
@@ -100,10 +110,10 @@ class PreparationService:
             self.repo.reorder_media(channel, [item.id for item in ready])
             if series_enabled:
                 paths = self.repo.episode_paths(channel)
-                episodes = [(paths[item.id], item) for item in ready if item.id in scanned_episodes]
-                videos = [item for item in ready if item.id not in paths and item.origin in {"youtube", "vk"}]
+                episodes = [(paths[item.id], item) for item in ready if item.id in scanned_episodes | curated_episodes]
+                videos = [item for item in ready if item.id not in paths]
                 previous = self.repo.latest_program(channel, now - timedelta(microseconds=1))
-                program = build_mixed_program(channel, episodes, videos, now, previous)
+                program = build_mixed_program(channel, episodes, videos, now, previous, feature_ids=features)
             else:
                 program = build_program(channel, ready, now)
             self.repo.save_program(program)
@@ -167,7 +177,7 @@ def start_nightly_scheduler(
 ):
     scheduler = BackgroundScheduler(timezone=timezone_name)
     scheduler.add_job(
-        lambda: service.prepare_all(next_start_at()),
+        lambda: service.prepare_cached(next_start_at()),
         CronTrigger(hour=1, minute=0, timezone=timezone_name),
         id="nightly-preparation",
         replace_existing=True,

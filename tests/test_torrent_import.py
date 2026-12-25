@@ -91,3 +91,33 @@ def test_qbittorrent_53_accepts_empty_successful_login(monkeypatch):
     qbit=QbittorrentClient("http://qbit",{"username":"test","password":"test"})
     assert qbit.http.cookies.get("SID")=="test"
     client.close()
+
+
+def test_finalization_retries_after_tag_failure(repo, tmp_path):
+    importer, client, source, torrent = setup_importer(repo, tmp_path)
+    original_call = client.call.side_effect
+    def fail_tag(endpoint, *args, **kwargs):
+        if endpoint == "torrents/addTags":
+            raise RuntimeError("tag failed")
+        return [{"name":"Show/S01E01.mkv", "priority":1, "progress":1,
+                 "size":len(b"own test video")}]
+    client.call.side_effect = fail_tag
+    with pytest.raises(RuntimeError, match="tag failed"):
+        importer.process(torrent)
+    client.call.side_effect = original_call
+    assert importer.process(torrent)
+    assert repo.download_state("torrent:" + HASH) == "imported"
+
+
+def test_trusted_network_skips_password_login(monkeypatch):
+    import httpx
+    from iptv_manager.torrent_import import QbittorrentClient
+    calls = []
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, text="v5.3.2")
+    client = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://qbit/api/v2/")
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client)
+    qbit = QbittorrentClient("http://qbit", {})
+    assert calls == ["/api/v2/app/version"]
+    qbit.http.close()

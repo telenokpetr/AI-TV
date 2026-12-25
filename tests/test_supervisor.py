@@ -3,7 +3,6 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import pytest
 
 from iptv_manager.domain import Program, ScheduleEntry
 from iptv_manager.stream_hub import StreamHub
@@ -58,6 +57,7 @@ async def test_stalled_worker_is_terminated(tmp_path):
     await asyncio.wait_for(supervisor.watchdog("my", process), timeout=1)
 
     assert process.terminated
+    assert supervisor.status("my")["stall_restarts"] == 1
 
 
 async def test_watchdog_does_not_kill_progressing_process(tmp_path):
@@ -128,9 +128,10 @@ async def test_run_resumes_program_at_wall_clock(tmp_path):
     supervisor.start_process = fake_start
     await supervisor.run("my", supervisor.program_provider)
 
-    playlist = (tmp_path / "my.ffconcat").read_text(encoding="utf-8")
-    assert "inpoint 42.000" in playlist
-    assert "outpoint 60.000" in playlist
+    command = commands[0]
+    assert command[command.index("-ss") + 1] == "42.000000"
+    assert command[command.index("-t") + 1] == "18.000000"
+    assert command[command.index("-i") + 1] == str(Path("/a.mkv"))
     assert len(commands) == 1
 
 
@@ -224,3 +225,69 @@ def test_backoff_is_capped():
     assert ChannelSupervisor.backoff(1) == 1
     assert ChannelSupervisor.backoff(2) == 2
     assert ChannelSupervisor.backoff(10) == 60
+
+
+async def test_read_failure_is_reported_and_worker_survives(tmp_path):
+    from unittest.mock import Mock
+    provider = Mock()
+    provider.now.return_value = datetime.now(timezone.utc)
+    provider.latest.side_effect = OSError("read failed")
+    supervisor = ChannelSupervisor(StreamHub(), tmp_path, encoder="software")
+    supervisor.program_provider = provider
+    await supervisor.start("my")
+    await asyncio.sleep(.1)
+    assert not supervisor.worker_tasks["my"].done()
+    assert supervisor.status("my")["last_error"] == "read failed"
+    await supervisor.stop("my")
+
+
+def test_audio_only_transport_is_unhealthy(monkeypatch):
+    from iptv_manager.supervisor import TransportTracks
+    tracks = TransportTracks()
+    packet = bytes([0x47, 0x41, 1, 0x10]) + bytes(184)
+    tracks.feed(packet[:97])
+    tracks.feed(packet[97:])
+    assert tracks.last["audio"] is not None
+    assert tracks.last["video"] is None
+    assert not tracks.ready(time.monotonic(), 15)
+    assert "video" in tracks.stalled(tracks.started + 16, 15)
+
+
+async def test_recovered_transport_clears_active_error(tmp_path):
+    from iptv_manager.supervisor import TransportTracks
+    video = bytes([0x47, 0x41, 0, 0x10]) + bytes(184)
+    audio = bytes([0x47, 0x41, 1, 0x10]) + bytes(184)
+    supervisor = ChannelSupervisor(StreamHub(), tmp_path, encoder="software")
+    supervisor.tracks["my"] = TransportTracks()
+    supervisor.errors["my"] = "Нет новых пакетов: video, audio"
+    supervisor.stall_restarts["my"] = 1
+    await supervisor.pump_once("my", FakeProcess([video + audio]))
+    assert supervisor.errors.get("my") is None
+    assert supervisor.status("my")["stall_restarts"] == 1
+
+
+async def test_schedule_boundary_ends_process_without_waiting_for_watchdog(tmp_path):
+    import sys
+    supervisor = ChannelSupervisor(StreamHub(), tmp_path, encoder="software", stall_timeout=15)
+    supervisor.deadlines["my"] = time.monotonic() + 0.3
+    script = "import time; time.sleep(60)"
+    result = await asyncio.wait_for(supervisor.start_process("my", [sys.executable, "-c", script]), 4)
+    assert result != 0
+    assert "my" in supervisor.boundaries
+    assert supervisor.status("my")["scheduled_cutoffs"] == 1
+    assert supervisor.status("my")["stall_restarts"] == 0
+
+
+async def test_scheduled_termination_is_a_normal_program_transition(tmp_path):
+    from unittest.mock import Mock
+    provider = Mock()
+    provider.now.return_value = datetime.now(timezone.utc)
+    provider.latest.return_value = None
+    supervisor = ChannelSupervisor(StreamHub(), tmp_path, encoder="software")
+    async def ended(channel, command):
+        supervisor.boundaries.add(channel)
+        supervisor.stop_requested.add(channel)
+        return -9
+    supervisor.start_process = ended
+    await supervisor.run("my", provider)
+    assert supervisor.status("my")["last_error"] is None

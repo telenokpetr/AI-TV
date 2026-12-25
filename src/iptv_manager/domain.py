@@ -3,6 +3,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
+CHANNELS = (("my", "My", 1), ("kids", "Kids", 2), ("relax", "Relax", 3))
+CHANNEL_NAMES = {key: name for key, name, _ in CHANNELS}
+
 Origin = Literal["youtube", "vk", "local"]
 SourceKind = Literal[
     "youtube_video",

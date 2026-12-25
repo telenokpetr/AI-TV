@@ -242,14 +242,18 @@ function renderSystem(system) {
 }
 
 let downloadSnapshot = "";
+let activeDownloads = false;
+let lastDownloadPoll = 0;
 const downloadStates = {starting:"Запуск",downloading:"Скачивание",processing:"Обработка",
-  checking:"Проверка",copying:"Перенос в Series",ready:"Готово",error:"Ошибка",
-  paused:"Остановлено",waiting:"Ожидание",imported:"В Series · раздача остановлена"};
+  checking:"Проверка",copying:"Перенос в медиатеку",ready:"Готово",error:"Ошибка",
+  paused:"Остановлено",waiting:"Ожидание",imported:"В медиатеке · раздача остановлена"};
 async function loadDownloads() {
   const target = channel;
   try {
     const jobs = await api(`/api/channels/${target}/downloads`);
     if (target !== channel) return;
+    lastDownloadPoll = Date.now();
+    activeDownloads = jobs.some(job => ["starting", "downloading", "processing", "checking", "copying"].includes(job.state));
     const snapshot = JSON.stringify(jobs);
     if (snapshot === downloadSnapshot) return;
     downloadSnapshot = snapshot;
@@ -319,7 +323,7 @@ document.querySelector("#torrent-form").addEventListener("submit", event => {
     toast("Раздача добавлена в сериалы My");
   }).finally(() => {button.disabled = false;});
 });
-setInterval(()=>{if (!document.hidden) loadDownloads();},2000);
+setInterval(()=>{if (!document.hidden && (activeDownloads || Date.now() - lastDownloadPoll > 15000)) loadDownloads();},2000);
 loadDownloads();
 
 let releaseRequest = 0;
@@ -446,6 +450,7 @@ document.querySelectorAll("[data-channel]").forEach((button) => {
     message.textContent = `Загрузка канала ${channelNames[channel]}…`;
     message.hidden = false;
     updatePlaceholder();
+    loadCuration();
     refresh();
   });
 });
@@ -493,9 +498,9 @@ document.querySelector('[data-action="prepare"]').addEventListener("click", (eve
   const button = event.currentTarget;
   button.disabled = true;
   button.textContent = "Подготовка…";
-  toast("Скачивание и проверка файлов запущены");
+  toast("Проверка готовых файлов и подготовка программы запущены");
   perform(async () => {
-    const results = await api("/api/jobs/prepare", { method: "POST" });
+    const results = await api("/api/jobs/prepare-cached", { method: "POST" });
     const failed = Object.values(results).filter((result) => result.status === "error").length;
     toast(failed ? `Подготовка завершена с ошибками: ${failed} канал(а)` : "Новая суточная программа готова", failed > 0);
   }).finally(() => {
@@ -514,7 +519,105 @@ api('/api/account').then(account => {
   const copy = document.querySelector('#copy-admin-playlist');
   copy.disabled = false;
   copy.addEventListener('click', async () => {
-    try { await window.copyIptvLink(account.playlist_url); toast('Ссылка с вашим логином и паролем скопирована'); }
+    try { await window.copyIptvLink(account.playlist_url); toast('Ссылка для просмотра скопирована'); }
     catch (error) { toast(error.message, true); }
   });
 }).catch(error => { document.querySelector('#playlist-copy-status').textContent = error.message; });
+
+
+let curationRequest = 0;
+let curationRefreshing = false;
+const curationProfiles = {
+  my: "Новые фильмы и сериалы по рейтингу TMDB.",
+  relax: "Мелодрамы, романтические сериалы и шоу Ю и Домашнего.",
+  kids: "Популярные семейные мультфильмы и мультсериалы с известным возрастным рейтингом. Игровые видео Minecraft, Roblox, Fortnite и других игр — по популярности. Название и метаданные не гарантируют пригодность ролика для детей, перед добавлением проверьте его содержание.",
+};
+const curationKinds = {movie: "Фильм", series: "Сериал", show: "Передача", gaming: "Игры"};
+async function loadCuration() {
+  const request = ++curationRequest;
+  const target = channel;
+  document.querySelector("#curation-profile").textContent = curationProfiles[target];
+  document.querySelector("#curation-years").hidden = target !== "my";
+  document.querySelector("#curation-age").hidden = target !== "kids";
+  document.querySelector("#curation-items").replaceChildren();
+  try {
+    const data = await api(`/api/channels/${target}/curation`);
+    if (request !== curationRequest || target !== channel) return;
+    const form = document.querySelector("#curation-form");
+    for (const [key, value] of Object.entries(data.policy)) {
+      const field = form.elements.namedItem(key);
+      if (field.type === "checkbox") field.checked = value;
+      else field.value = value;
+    }
+    curationRefreshing = data.refreshing;
+    const meta = data.status || {};
+    const errors = Object.entries(meta.errors || {}).map(([source, error]) => `${source}: ${error}`);
+    const at = meta.at ? new Date(meta.at).toLocaleString("ru-RU") : "ещё не обновлялся";
+    document.querySelector("#curation-status").textContent = `${data.refreshing ? "Обновление каталога выполняется. " : ""}Каталог: ${at}. Предложений: ${data.items.length}. ${data.pending_prepare ? "Подготовка программы ожидает повторной попытки. " : ""}${errors.length ? "Источники с ошибками: " + errors.join("; ") + ". Сохранён предыдущий каталог." : ""}`;
+    document.querySelector("#curation-location").textContent = `Папка на NAS: /Volume1/local-iptv-manager/media/Library. Проверено файлов за последний проход: ${data.library_status?.indexed || 0}, добавлено в очередь: ${data.library_status?.linked || 0}. Ошибок файлов: ${data.library_status?.errors?.length || 0}.`;
+    const root = document.querySelector("#curation-items");
+    const items = [...data.items].sort((a, b) => Number(a.excluded) - Number(b.excluded) || (b.score || 0) - (a.score || 0));
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.className = "release-row";
+      const link = document.createElement("a");
+      link.textContent = item.title;
+      if (/^https:\/\//.test(item.url)) link.href = item.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const meta = document.createElement("small");
+      const rating = item.rating != null ? ` · ${item.rating.toFixed(1)} / 10 · ${item.votes} голосов` : item.views ? ` · ${item.views.toLocaleString("ru-RU")} просмотров` : "";
+      const age = item.age != null ? ` · ${item.age}+` : "";
+      const state = item.excluded ? "Исключено" : !item.eligible ? "Не проходит текущие правила" : item.files ? `Файлов в очереди: ${item.files}` : "Ожидает готового файла";
+      meta.textContent = `${curationKinds[item.kind]} · ${item.source}${rating}${age} · ${state}`;
+      row.append(link, meta);
+      const update = async body => {
+        await api(`/api/channels/${target}/curation/item`, {method: "POST", body: JSON.stringify({id: item.id, ...body})});
+        if (target === channel) await loadCuration();
+      };
+      if (!item.excluded && item.eligible && data.library_files.length) {
+        const select = document.createElement("select");
+        select.setAttribute("aria-label", `Файл для «${item.title}»`);
+        select.add(new Option("Связать с готовым файлом…", ""));
+        for (const file of data.library_files) select.add(new Option(`${file.title} · ${file.path}`, file.id));
+        row.append(select, actionButton("Добавить файл в очередь", () => {
+          if (!select.value) throw new Error("Выберите файл медиатеки");
+          return update({media_id: select.value});
+        }));
+      }
+      row.append(actionButton(item.excluded ? "Вернуть в подбор" : "Исключить", () => update({excluded: !item.excluded})));
+      root.append(row);
+    }
+    if (!items.length) root.textContent = "Предложений пока нет. Обновите каталог или измените пороги рейтинга.";
+  } catch (error) { if (request === curationRequest && target === channel) toast(error.message, true); }
+}
+document.querySelector("#curation-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const target = channel;
+  const form = event.currentTarget;
+  const button = form.querySelector("button");
+  const data = Object.fromEntries(new FormData(form));
+  for (const key of ["min_rating", "min_votes", "recent_years", "max_age"]) data[key] = Number(data[key]);
+  data.enabled = form.elements.namedItem("enabled").checked;
+  button.disabled = true;
+  perform(async () => {
+    await api(`/api/channels/${target}/curation`, {method: "PUT", body: JSON.stringify(data)});
+    toast("Правила сохранены. Обновите каталог для нового отбора.");
+    if (target === channel) await loadCuration();
+  }).finally(() => {button.disabled = false;});
+});
+for (const [id, endpoint, label] of [["refresh-curation", "refresh", "Обновление каталога запущено"], ["scan-library", "library", "Готовые файлы проверены"]]) {
+  document.getElementById(id).addEventListener("click", event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    perform(async () => {
+      await api(`/api/curation/${endpoint}`, {method: "POST"});
+      if (endpoint === "refresh") curationRefreshing = true;
+      else await loadCuration();
+      toast(label);
+    }).finally(() => {button.disabled = false;});
+  });
+}
+loadCuration();
+
+setInterval(() => { if (!document.hidden && curationRefreshing) loadCuration(); }, 5000);

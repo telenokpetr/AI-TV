@@ -188,7 +188,7 @@ def test_control_dispatches_requested_action(repo, tmp_path):
 
     for action in ("start", "stop", "restart"):
         response = api.post(
-            f"/api/channels/kids/control", json={"action": action}, headers=auth()
+            "/api/channels/kids/control", json={"action": action}, headers=auth()
         )
         assert response.status_code == 200
         getattr(api.app.supervisor, action).assert_awaited_once_with("kids")
@@ -235,7 +235,8 @@ def test_manual_preparation_reports_each_channel(repo, tmp_path):
     assert response.json()["kids"] == {"status": "error", "error": "no media"}
 
 
-def test_system_and_status_are_serializable(repo, tmp_path):
+def test_system_and_status_are_serializable(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr("iptv_manager.web.TvheadendClient.health", lambda self: True)
     api = client(repo, tmp_path)
 
     system = api.get("/api/system", headers=auth())

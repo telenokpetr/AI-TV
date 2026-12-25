@@ -141,10 +141,16 @@ if (page === 'clients') {
     open.hidden = false;
     copy.disabled = false;
   }
+  document.querySelector('#rotate-my-playlist').addEventListener('click', async () => {
+    try {
+      showAccount(await request('/api/account/playlist', 'POST'));
+      notify('Прежняя ссылка отключена');
+    } catch (error) { notify(error.message, true); }
+  });
   request('/api/account').then(showAccount).catch(error => { status.textContent = error.message; });
   copy.addEventListener('click', async () => {
     const input = document.querySelector('#my-playlist');
-    try { await window.copyIptvLink(input.value, input); notify('Ссылка с вашим логином и паролем скопирована'); }
+    try { await window.copyIptvLink(input.value, input); notify('Ссылка для просмотра скопирована'); }
     catch (error) { notify(error.message, true); }
   });
   form.addEventListener('submit', async event => {

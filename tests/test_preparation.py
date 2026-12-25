@@ -32,6 +32,7 @@ def configured_repo(item=None):
     repo = Mock()
     repo.list_sources.return_value = []
     repo.latest_program.return_value = None
+    repo.curated_media.return_value = {}
     repo.list_ready_media.return_value = [item or media()]
     return repo
 
@@ -215,3 +216,25 @@ def test_mixed_preparation_uses_episode_source_and_retries_same_date(repo,tmp_pa
     assert preparation.prepare_channel("my",START)==first
     next_day=preparation.prepare_channel("my",START+timedelta(days=1))
     assert all(entry.item_id=="youtube" for entry in next_day.entries)
+
+
+def test_missing_ready_file_is_removed_from_next_program(repo, tmp_path):
+    from iptv_manager.media import MediaValidator
+    old = Program("my", START, (ScheduleEntry("old", "Old", tmp_path/"old", 0, 86400),))
+    repo.save_program(old)
+    repo.upsert_media(MediaItem("gone", "my", "Gone", tmp_path/"removed.mkv", 3600, "local"))
+    preparation = service(repo, tmp_path)
+    preparation.validator = MediaValidator()
+    with pytest.raises(ValueError, match="at least one"):
+        preparation.prepare_channel("my", START + timedelta(days=1))
+    assert repo.list_ready_media("my") == []
+    assert repo.latest_program("my", START + timedelta(days=1)) == old
+
+
+def test_recommendation_failure_preserves_ranks(tmp_path):
+    repo = configured_repo()
+    repo.list_sources.return_value = [SourceSpec(1, "my", "youtube_recommendations", "feed")]
+    preparation = service(repo, tmp_path)
+    preparation.downloads.ingest.side_effect = RuntimeError("offline")
+    preparation.prepare_channel("my", START)
+    repo.refresh_recommendation_ranks.assert_not_called()

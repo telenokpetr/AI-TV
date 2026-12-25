@@ -129,7 +129,10 @@ def test_silent_media_gets_cached_audio_copy(tmp_path):
         "local",
         has_audio=False,
     )
-    runner = Mock(return_value=completed())
+    def normalize(command, **kwargs):
+        Path(command[-1]).touch()
+        return completed()
+    runner = Mock(side_effect=normalize)
 
     result = ensure_audio_track(item, tmp_path / "normalized", runner=runner)
 

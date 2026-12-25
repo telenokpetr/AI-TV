@@ -3,28 +3,33 @@ import secrets
 import shutil
 import ipaddress
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
+from threading import Lock
 from zoneinfo import ZoneInfo
 
 from pathlib import Path
 from urllib.parse import urlparse, urlencode
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
 
 from iptv_manager.releases import refresh_releases
+from iptv_manager.curation import CurationPolicy
+from iptv_manager.media import MediaValidationError
 from iptv_manager.access import AccessStore, basic_credentials, client_password
 from iptv_manager.torrent_import import QbittorrentClient, CATEGORY
 import json
 from iptv_manager.preparation import PreparationBusy
 from iptv_manager.domain import SourceKind, SourceSpec
-from iptv_manager.scheduling import locate_cyclic, locate_entry
-from iptv_manager.tvheadend import CHANNELS, render_input_playlist
+from iptv_manager.scheduling import locate_cyclic, locate_entry, next_program_start
+from iptv_manager.tvheadend import CHANNELS, TvheadendClient, render_input_playlist
 
 CHANNEL_KEYS = {channel[0] for channel in CHANNELS}
+SESSION_COOKIE = "ai_tv_session"
+SESSION_MAX_AGE = 365 * 24 * 60 * 60
 
 
 class SourceInput(BaseModel):
@@ -60,10 +65,17 @@ class ClientUpdateInput(BaseModel):
     channels: list[str] | None = Field(default=None, min_length=1, max_length=3)
 
 
-def create_app(settings, repo, supervisor, hub, preparation):
+class CandidateInput(BaseModel):
+    id: str = Field(min_length=1, max_length=160)
+    excluded: bool = False
+    media_id: str | None = None
+
+
+def create_app(settings, repo, supervisor, hub, preparation, *, curation=None):
     app = FastAPI(title="Local IPTV Manager")
     app.supervisor = supervisor
     app.preparation = preparation
+    app.curation = curation
     access = AccessStore(repo)
     access.initialize(settings.admin_user, settings.admin_password)
     internal_networks = [ipaddress.ip_network(n) for n in getattr(settings, 'internal_stream_networks',
@@ -76,6 +88,18 @@ def create_app(settings, repo, supervisor, hub, preparation):
             if not request.scope["path"].startswith("/ai-tv/"):
                 request.scope["path"] = "/ai-tv" + request.scope["path"]
         response = await call_next(request)
+        if getattr(request.state, "admin_authenticated", False) and response.status_code < 400:
+            token = request.cookies.get(SESSION_COOKIE, "")
+            username = await asyncio.to_thread(access.session_username, token)
+            if username is None:
+                login = getattr(request.state, "session_login", None)
+                html = response.headers.get("content-type", "").startswith("text/html")
+                token = await asyncio.to_thread(access.create_session, *login) if login and html else None
+            if token:
+                response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_MAX_AGE,
+                                    httponly=True, secure=request.url.scheme == "https" or
+                                    request.headers.get("x-forwarded-proto") == "https",
+                                    samesite="strict", path="/")
         response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
         response.headers["Referrer-Policy"] = "no-referrer"
         if request.url.path.startswith(("/api/", "/iptv/", "/ai-tv/api/", "/ai-tv/iptv/")) or request.url.path.rstrip('/').endswith(('account', 'clients')):
@@ -83,8 +107,16 @@ def create_app(settings, repo, supervisor, hub, preparation):
         return response
 
     def require_auth(request: Request):
-        credentials = basic_credentials(request.headers.get('authorization', ''))
-        if not credentials or not access.authenticate_admin(*credentials):
+        header = request.headers.get('authorization', '')
+        credentials = basic_credentials(header)
+        authenticated = bool(credentials and access.authenticate_admin(*credentials))
+        request.state.session_login = credentials if authenticated else None
+        if not header:
+            username = access.session_username(request.cookies.get(SESSION_COOKIE, ""))
+            if username:
+                credentials = (username, "")
+                authenticated = True
+        if not authenticated:
             raise HTTPException(
                 401, "Invalid credentials", {"WWW-Authenticate": 'Basic realm="AI-TV", charset="UTF-8"'}
             )
@@ -93,6 +125,7 @@ def create_app(settings, repo, supervisor, hub, preparation):
             parsed = urlparse(str(request.base_url))
             if origin and origin.rstrip('/') != f'{parsed.scheme}://{parsed.netloc}':
                 raise HTTPException(403, 'Запрос с другого сайта запрещён')
+        request.state.admin_authenticated = True
         return credentials
 
     def require_prepare_auth(request: Request):
@@ -116,6 +149,13 @@ def create_app(settings, repo, supervisor, hub, preparation):
     @app.get("/health")
     def health():
         return {"status": "ok"}
+
+    @app.get("/ready")
+    def readiness():
+        unavailable = [key for key in CHANNEL_KEYS if not supervisor.status(key)["streaming"]]
+        if unavailable:
+            raise HTTPException(503, {"channels": sorted(unavailable)})
+        return {"status": "ready"}
 
     @app.get("/tvheadend/channels.m3u", dependencies=[Depends(require_internal)])
     def playlist():
@@ -159,7 +199,7 @@ def create_app(settings, repo, supervisor, hub, preparation):
 
     @app.get('/api/account')
     def account(request: Request, credentials=Depends(require_auth)):
-        return {'username': credentials[0], 'playlist_url': playlist_url(request, *credentials)}
+        return {'username': credentials[0], 'playlist_url': playlist_url(request, credentials[0], access.playback_secret())}
 
     @app.post('/api/account')
     def change_account(command: AccountInput, request: Request, credentials=Depends(require_auth)):
@@ -169,7 +209,12 @@ def create_app(settings, repo, supervisor, hub, preparation):
             raise HTTPException(403, str(error))
         except ValueError as error:
             raise HTTPException(409, str(error))
-        return {'username': command.username, 'playlist_url': playlist_url(request, command.username, command.password)}
+        return {'username': command.username, 'playlist_url': playlist_url(request, command.username, access.playback_secret())}
+
+    @app.post('/api/account/playlist')
+    def rotate_playlist(request: Request, credentials=Depends(require_auth)):
+        url = playlist_url(request, credentials[0], access.playback_secret(rotate=True))
+        return {"username": credentials[0], "playlist_url": url}
 
     @app.get('/api/clients', dependencies=[Depends(require_auth)])
     def clients(request: Request):
@@ -300,6 +345,57 @@ def create_app(settings, repo, supervisor, hub, preparation):
     def fetch_releases():
         return refresh_releases(repo, settings.data_dir / "rutracker-cookies.txt")
 
+    def require_curation():
+        if curation is None:
+            raise HTTPException(503, "Автоподбор не настроен")
+
+    @app.get("/api/channels/{channel}/curation", dependencies=[Depends(require_auth)])
+    def candidates(channel: str):
+        require_channel(channel)
+        require_curation()
+        return curation.catalog(channel) | {"library_files": repo.release_library(),
+                                            "library_status": repo.curation_state("library")}
+
+    @app.put("/api/channels/{channel}/curation", dependencies=[Depends(require_auth)])
+    def curation_policy(channel: str, policy: CurationPolicy):
+        require_channel(channel)
+        require_curation()
+        repo.save_curation_policy(channel, policy.model_dump())
+        return policy.model_dump()
+
+    @app.post("/api/curation/refresh", dependencies=[Depends(require_auth)], status_code=202)
+    def refresh_curation(background_tasks: BackgroundTasks):
+        require_curation()
+        if curation.refresh_lock.locked():
+            return {"status": "running"}
+        background_tasks.add_task(curation.refresh)
+        return {"status": "started"}
+
+    @app.post("/api/curation/library", dependencies=[Depends(require_prepare_auth)])
+    async def reconcile_library():
+        require_curation()
+        return await asyncio.to_thread(curation.reconcile)
+
+    @app.post("/api/channels/{channel}/curation/item", dependencies=[Depends(require_auth)])
+    async def select_candidate(channel: str, command: CandidateInput):
+        require_channel(channel)
+        require_curation()
+        try:
+            if command.media_id:
+                item = next((item for item in repo.list_candidates(channel) if item["id"] == command.id), None)
+                asset = repo.media_asset(command.media_id, channel)
+                if item is None or asset is None:
+                    raise KeyError(command.id)
+                await asyncio.to_thread(curation.bind, channel, item, asset)
+            else:
+                repo.exclude_candidate(channel, command.id, command.excluded)
+            await asyncio.to_thread(curation.reconcile)
+        except KeyError:
+            raise HTTPException(404, "Материал или файл не найден")
+        except (ValueError, OSError, MediaValidationError) as error:
+            raise HTTPException(422, str(error)) from error
+        return {"updated": True}
+
     @app.get("/api/channels/{channel}/releases", dependencies=[Depends(require_auth)])
     def releases(channel: str):
         require_channel(channel)
@@ -346,9 +442,7 @@ def create_app(settings, repo, supervisor, hub, preparation):
         def download_and_prepare():
             ids = preparation.download_one(SourceSpec(None, channel, source.kind, source.url))
             now = datetime.now(ZoneInfo(settings.timezone))
-            next_start = now.replace(hour=6, minute=0, second=0, microsecond=0)
-            if next_start <= now:
-                next_start += timedelta(days=1)
+            next_start = next_program_start(now)
             programs = preparation.prepare_cached(next_start)
             result = programs[channel]
             return {"downloaded": len(ids), "program_ready": not isinstance(result, Exception),
@@ -364,10 +458,10 @@ def create_app(settings, repo, supervisor, hub, preparation):
     @app.post("/api/jobs/prepare-cached", dependencies=[Depends(require_prepare_auth)])
     async def prepare_cached():
         now = datetime.now(ZoneInfo(settings.timezone))
-        next_start = now.replace(hour=6, minute=0, second=0, microsecond=0)
-        if next_start <= now:
-            next_start += timedelta(days=1)
+        next_start = next_program_start(now)
         try:
+            if curation:
+                await asyncio.to_thread(curation.reconcile, prepare=False)
             results = await asyncio.to_thread(preparation.prepare_cached, next_start)
         except PreparationBusy as error:
             raise HTTPException(409, str(error)) from error
@@ -378,10 +472,10 @@ def create_app(settings, repo, supervisor, hub, preparation):
     def qbit_client():
         url = getattr(settings, "qbittorrent_url", None)
         path = getattr(settings, "qbittorrent_credentials", None)
-        if not url or not path or not path.is_file():
+        if not url:
             raise HTTPException(503, "Интеграция qBittorrent не настроена")
         try:
-            return QbittorrentClient(url, json.loads(path.read_text()))
+            return QbittorrentClient(url, json.loads(path.read_text()) if path and path.is_file() else {})
         except Exception as error:
             raise HTTPException(502, "qBittorrent недоступен или отклонил вход") from error
 
@@ -420,8 +514,8 @@ def create_app(settings, repo, supervisor, hub, preparation):
         import re
         if not re.fullmatch(r"[a-fA-F0-9]{40,64}", torrent_hash) or command.action not in {"start", "stop"}:
             raise HTTPException(422, "Некорректная команда")
-        if command.action == "start" and any(j["id"] == "torrent:" + torrent_hash and j["state"] == "imported"
-                                              for j in repo.list_downloads("my")):
+        torrent_hash = torrent_hash.lower()
+        if command.action == "start" and repo.download_state("torrent:" + torrent_hash) == "imported":
             raise HTTPException(409, "Серии уже перенесены в медиатеку")
         client = qbit_client()
         try:
@@ -436,23 +530,41 @@ def create_app(settings, repo, supervisor, hub, preparation):
             client.http.close()
         return {"action": command.action}
 
+    usage_lock = Lock()
+    usage_snapshot = None
+    usage_checked = 0.0
+    tvh = TvheadendClient(settings.tvh_admin_url, settings.tvh_stream_url)
+
     @app.get("/api/system", dependencies=[Depends(require_auth)])
     def system():
         settings.data_dir.mkdir(parents=True, exist_ok=True)
         disk = shutil.disk_usage(settings.data_dir)
         cache = settings.data_dir / "cache"
-        cache_bytes = (
-            sum(path.stat().st_size for path in cache.rglob("*") if path.is_file())
-            if cache.exists()
-            else 0
-        )
+        nonlocal usage_snapshot, usage_checked
+        with usage_lock:
+            if usage_snapshot is None or time.monotonic() - usage_checked >= 120:
+                total = 0
+                for path in cache.rglob("*"):
+                    try:
+                        if path.is_file():
+                            total += path.stat().st_size
+                    except FileNotFoundError:
+                        continue
+                usage_snapshot = {"cache_bytes": total, "tvheadend_online": tvh.health(),
+                                  "measured_at": datetime.now().astimezone().isoformat()}
+                usage_checked = time.monotonic()
+        try:
+            importer = json.loads((settings.data_dir / "torrent-import-status.json").read_text())
+        except (OSError, ValueError):
+            importer = None
         return {
             "disk": {
                 "total": disk.total,
                 "used": disk.used,
                 "free": disk.free,
             },
-            "cache_bytes": cache_bytes,
+            **usage_snapshot,
+            "torrent_import": importer,
             "events": repo.list_events(limit=100),
         }
 
@@ -463,9 +575,7 @@ def create_app(settings, repo, supervisor, hub, preparation):
     @app.post("/api/jobs/prepare", dependencies=[Depends(require_auth)])
     async def prepare():
         now = datetime.now(ZoneInfo(settings.timezone))
-        next_start = now.replace(hour=6, minute=0, second=0, microsecond=0)
-        if next_start <= now:
-            next_start += timedelta(days=1)
+        next_start = next_program_start(now)
         try:
             results = await asyncio.to_thread(preparation.prepare_all, next_start)
         except PreparationBusy as error:

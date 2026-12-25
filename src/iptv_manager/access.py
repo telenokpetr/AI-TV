@@ -48,6 +48,17 @@ class AccessStore:
                 db.execute("INSERT OR IGNORE INTO access_settings VALUES ('admin',?)", (value,))
         self.worker_token()
 
+    def playback_secret(self, *, rotate=False):
+        with self.repo.connect() as db:
+            if rotate:
+                db.execute("DELETE FROM access_settings WHERE key='admin_playback'")
+            row = db.execute("SELECT value FROM access_settings WHERE key='admin_playback'").fetchone()
+            if row:
+                return row[0]
+            db.execute("INSERT OR IGNORE INTO access_settings VALUES ('admin_playback',?)",
+                       (secrets.token_urlsafe(32),))
+            return db.execute("SELECT value FROM access_settings WHERE key='admin_playback'").fetchone()[0]
+
     def admin(self):
         with self.repo.connect() as db:
             row = db.execute("SELECT value FROM access_settings WHERE key='admin'").fetchone()
@@ -58,6 +69,30 @@ class AccessStore:
         return (len(password) <= 128 and secrets.compare_digest(username.encode(), admin['username'].encode())
                 and password_matches(password, admin['hash']))
 
+    def create_session(self, username: str, password: str):
+        token = secrets.token_urlsafe(32)
+        key = "session:" + hashlib.sha256(token.encode()).hexdigest()
+        with self.repo.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            admin = json.loads(db.execute("SELECT value FROM access_settings WHERE key='admin'").fetchone()[0])
+            if username != admin["username"] or not password_matches(password, admin["hash"]):
+                return None
+            db.execute("INSERT INTO access_settings VALUES (?,?)", (key, admin["hash"]))
+        return token
+
+    def session_username(self, token: str):
+        if len(token) != 43:
+            return None
+        key = "session:" + hashlib.sha256(token.encode()).hexdigest()
+        with self.repo.connect() as db:
+            row = db.execute("SELECT value FROM access_settings WHERE key=?", (key,)).fetchone()
+            if not row:
+                return None
+            admin = json.loads(db.execute("SELECT value FROM access_settings WHERE key='admin'").fetchone()[0])
+        if secrets.compare_digest(row[0], admin["hash"]):
+            return admin["username"]
+        return None
+
     def change_admin(self, current_username: str, current_password: str, username: str, password: str):
         hashed = password_hash(password)
         with self.repo.connect() as db:
@@ -67,6 +102,8 @@ class AccessStore:
                 raise PermissionError("Текущий пароль неверен")
             if db.execute("SELECT 1 FROM iptv_clients WHERE username=?", (username,)).fetchone():
                 raise ValueError("Этот логин уже используется клиентом IPTV")
+            db.execute("DELETE FROM access_settings WHERE key='admin_playback'")
+            db.execute("DELETE FROM access_settings WHERE key LIKE 'session:%'")
             db.execute("UPDATE access_settings SET value=? WHERE key='admin'",
                        (json.dumps({"username": username, "hash": hashed}),))
 
@@ -123,6 +160,6 @@ class AccessStore:
             if row['enabled'] and secrets.compare_digest(password.encode(), row['password'].encode()):
                 return json.loads(row['channels'])
             return None
-        if self.authenticate_admin(username, password):
+        if username == self.admin()["username"] and secrets.compare_digest(password.encode(), self.playback_secret().encode()):
             return ["my", "kids", "relax"]
         return None

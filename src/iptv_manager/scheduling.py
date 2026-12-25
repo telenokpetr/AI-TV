@@ -1,10 +1,15 @@
 import re
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from iptv_manager.domain import MediaItem, Program, ScheduleEntry
 
 DAY = 86_400.0
+
+
+def next_program_start(now: datetime) -> datetime:
+    target = now.replace(hour=6, minute=0, second=0, microsecond=0)
+    return target if target > now else target + timedelta(days=1)
 
 
 def build_program(
@@ -81,7 +86,7 @@ def episode_order(path: str):
                  for part in re.split(r"(\d+)", path))
 
 
-def build_mixed_program(channel, episodes, videos, start_at, previous=None):
+def build_mixed_program(channel, episodes, videos, start_at, previous=None, *, feature_ids=None):
     """Episodes are (original path, validated media item) pairs."""
     episodes = sorted(episodes, key=lambda pair: episode_order(pair[0]))
     if any(item.duration <= 0 for _, item in episodes) or any(v.duration <= 0 for v in videos):
@@ -132,6 +137,8 @@ def build_mixed_program(channel, episodes, videos, start_at, previous=None):
             item = videos[video_index % len(videos)]
             available = item.duration - video_offset
             block_limit = block_remaining if episode_index < len(episodes) else DAY
+            if item.id in (feature_ids or ()):
+                block_limit = available
             duration = min(available, block_limit, DAY - elapsed)
             entries.append(ScheduleEntry(item.id, item.title, item.path, elapsed, duration, video_offset))
             elapsed += duration
