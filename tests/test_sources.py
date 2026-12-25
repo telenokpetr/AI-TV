@@ -100,6 +100,7 @@ def test_download_uses_actual_requested_filepath(tmp_path):
     video = SourceVideo("https://youtu.be/film", "Film", "youtube")
     output = cache / "abc.mkv"
     ydl = Mock()
+    captured = []
 
     def extract(url, download):
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -107,7 +108,7 @@ def test_download_uses_actual_requested_filepath(tmp_path):
         return {"requested_downloads": [{"filepath": str(output)}]}
 
     ydl.extract_info.side_effect = extract
-    gateway = YtDlpGateway(cache, ydl_factory=factory_for(ydl))
+    gateway = YtDlpGateway(cache, ydl_factory=factory_for(ydl, captured))
 
     item = gateway.download(video, "my", 4)
 
@@ -115,6 +116,15 @@ def test_download_uses_actual_requested_filepath(tmp_path):
     assert item.status == "pending"
     assert item.position == 4
     assert item.id == hashlib.sha256(video.url.encode()).hexdigest()[:24]
+    assert captured[0]["format"] == (
+        "bestvideo[height<=1080][vcodec^=avc][fps<=30]+bestaudio[acodec^=mp4a]/"
+        "bestvideo[height<=1080][vcodec^=avc]+bestaudio[acodec^=mp4a]/"
+        "bestvideo[height<=1080][vcodec^=avc]+bestaudio/"
+        "best[height<=1080][vcodec^=avc]/"
+        "bestvideo[height<=1080]+bestaudio[acodec^=mp4a]/"
+        "bestvideo[height<=1080]+bestaudio/"
+        "best[height<=1080]/best"
+    )
 
 
 def test_download_falls_back_to_produced_file(tmp_path):

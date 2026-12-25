@@ -14,6 +14,17 @@ from iptv_manager.domain import MediaItem, Origin, SourceSpec
 from iptv_manager.media import MediaValidator
 
 
+DOWNLOAD_FORMAT = (
+    "bestvideo[height<=1080][vcodec^=avc][fps<=30]+bestaudio[acodec^=mp4a]/"
+    "bestvideo[height<=1080][vcodec^=avc]+bestaudio[acodec^=mp4a]/"
+    "bestvideo[height<=1080][vcodec^=avc]+bestaudio/"
+    "best[height<=1080][vcodec^=avc]/"
+    "bestvideo[height<=1080]+bestaudio[acodec^=mp4a]/"
+    "bestvideo[height<=1080]+bestaudio/"
+    "best[height<=1080]/best"
+)
+
+
 @dataclass(frozen=True)
 class SourceVideo:
     url: str
@@ -224,7 +235,7 @@ class YtDlpGateway:
             {
                 "outtmpl": str(self.cache_dir / f"{key}.%(ext)s"),
                 "merge_output_format": "mkv",
-                "format": "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+                "format": DOWNLOAD_FORMAT,
                 "noplaylist": True,
                 "extract_flat": False,
                 "skip_download": False,
