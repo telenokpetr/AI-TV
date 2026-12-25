@@ -1,10 +1,11 @@
+import asyncio
 import shutil
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from iptv_manager.domain import SourceSpec
@@ -175,13 +176,33 @@ class PreparationService:
         return result
 
 
-def start_nightly_scheduler(
-    service: PreparationService, timezone_name: str, next_start_at
-):
-    scheduler = BackgroundScheduler(timezone=timezone_name)
+class NightlyMaintenance:
+    def __init__(self, preparation, supervisor, channels, next_start_at):
+        self.preparation = preparation
+        self.supervisor = supervisor
+        self.channels = tuple(channels)
+        self.next_start_at = next_start_at
+        self._lock = asyncio.Lock()
+
+    async def run(self):
+        if self._lock.locked():
+            return
+        async with self._lock:
+            try:
+                await asyncio.gather(*(self.supervisor.stop(channel) for channel in self.channels))
+                await asyncio.to_thread(self.preparation.prepare_cached, self.next_start_at())
+            finally:
+                await asyncio.gather(
+                    *(self.supervisor.start(channel) for channel in self.channels),
+                    return_exceptions=True,
+                )
+
+
+def start_nightly_scheduler(maintenance: NightlyMaintenance, timezone_name: str):
+    scheduler = AsyncIOScheduler(timezone=timezone_name)
     scheduler.add_job(
-        lambda: service.prepare_cached(next_start_at()),
-        CronTrigger(hour=1, minute=0, timezone=timezone_name),
+        maintenance.run,
+        CronTrigger(hour=4, minute=0, timezone=timezone_name),
         id="nightly-preparation",
         replace_existing=True,
         max_instances=1,

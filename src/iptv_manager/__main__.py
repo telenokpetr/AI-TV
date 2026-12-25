@@ -11,7 +11,7 @@ from iptv_manager.domain import CHANNEL_NAMES, SourceSpec
 from iptv_manager.scheduling import next_program_start
 from iptv_manager.media import LocalScanner, MediaValidator
 from iptv_manager.normalization import MediaNormalizer
-from iptv_manager.preparation import PreparationService, start_nightly_scheduler
+from iptv_manager.preparation import NightlyMaintenance, PreparationService, start_nightly_scheduler
 from iptv_manager.releases import refresh_releases
 from iptv_manager.repository import Repository
 from iptv_manager.sources import DownloadService, YtDlpGateway
@@ -77,18 +77,6 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
         validator, settings.media_dir / "Library", settings.timezone, preparation,
     )
     zone = ZoneInfo(settings.timezone)
-    scheduler = start_nightly_scheduler(
-        preparation,
-        settings.timezone,
-        lambda: next_program_start(datetime.now(zone)),
-    )
-    scheduler.add_job(refresh_releases, "cron", hour=0, minute=45,
-                      args=[repo, settings.data_dir / "rutracker-cookies.txt"],
-                      id="rutracker-releases", coalesce=True, max_instances=1)
-    scheduler.add_job(curation.refresh, "cron", hour=0, minute=15,
-                      id="content-curation", coalesce=True, max_instances=1)
-    scheduler.add_job(curation.reconcile, "interval", minutes=15,
-                      id="library-admission", coalesce=True, max_instances=1)
     supervisor = ChannelSupervisor(
         StreamHub(),
         settings.data_dir / "schedules",
@@ -96,6 +84,20 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
         settings.stall_timeout,
     )
     supervisor.program_provider = ProgramProvider(repo, settings.timezone)
+    maintenance = NightlyMaintenance(
+        preparation,
+        supervisor,
+        CHANNEL_KEYS,
+        lambda: next_program_start(datetime.now(zone)),
+    )
+    scheduler = start_nightly_scheduler(maintenance, settings.timezone)
+    scheduler.add_job(refresh_releases, "cron", hour=0, minute=45,
+                      args=[repo, settings.data_dir / "rutracker-cookies.txt"],
+                      id="rutracker-releases", coalesce=True, max_instances=1)
+    scheduler.add_job(curation.refresh, "cron", hour=0, minute=15,
+                      id="content-curation", coalesce=True, max_instances=1)
+    scheduler.add_job(curation.reconcile, "interval", minutes=15,
+                      id="library-admission", coalesce=True, max_instances=1)
     try:
         await asyncio.gather(
             *(supervisor.start(channel) for channel in CHANNEL_KEYS)

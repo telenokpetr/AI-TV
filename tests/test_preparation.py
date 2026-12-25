@@ -1,14 +1,15 @@
+import asyncio
 import threading
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
 from iptv_manager.domain import MediaItem, Program, ScheduleEntry, SourceSpec
-from iptv_manager.preparation import PreparationService, start_nightly_scheduler
+from iptv_manager.preparation import NightlyMaintenance, PreparationService, start_nightly_scheduler
 
 
 START = datetime(2026, 12, 20, 6, tzinfo=timezone.utc)
@@ -209,13 +210,69 @@ def test_prepare_all_isolates_channel_failures_and_publishes_xmltv(tmp_path):
     assert (tmp_path / "epg.xml").exists()
 
 
-def test_nightly_scheduler_runs_at_one_and_shuts_down(tmp_path):
+async def test_nightly_maintenance_stops_prepares_and_restarts():
+    order = []
     preparation = Mock()
-    scheduler = start_nightly_scheduler(preparation, "Europe/Saratov", lambda: START)
+    preparation.prepare_cached.side_effect = lambda now: order.append(("prepare", now))
+    supervisor = Mock()
+    supervisor.stop = AsyncMock(side_effect=lambda channel: order.append(("stop", channel)))
+    supervisor.start = AsyncMock(side_effect=lambda channel: order.append(("start", channel)))
+    maintenance = NightlyMaintenance(preparation, supervisor, ("my", "kids", "relax"), lambda: START)
+
+    await maintenance.run()
+
+    assert order == [
+        ("stop", "my"), ("stop", "kids"), ("stop", "relax"),
+        ("prepare", START),
+        ("start", "my"), ("start", "kids"), ("start", "relax"),
+    ]
+
+
+async def test_nightly_maintenance_restarts_after_failure():
+    preparation = Mock()
+    preparation.prepare_cached.side_effect = RuntimeError("normalization failed")
+    supervisor = Mock()
+    supervisor.stop = AsyncMock()
+    supervisor.start = AsyncMock()
+    maintenance = NightlyMaintenance(preparation, supervisor, ("my", "kids"), lambda: START)
+
+    with pytest.raises(RuntimeError, match="normalization failed"):
+        await maintenance.run()
+
+    assert supervisor.start.await_args_list == [call("my"), call("kids")]
+
+
+async def test_nightly_maintenance_skips_overlap(monkeypatch):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    preparation = Mock()
+    supervisor = Mock()
+    supervisor.stop = AsyncMock()
+    supervisor.start = AsyncMock()
+
+    async def blocked_to_thread(function, *args):
+        entered.set()
+        await release.wait()
+        return function(*args)
+
+    monkeypatch.setattr("iptv_manager.preparation.asyncio.to_thread", blocked_to_thread)
+    maintenance = NightlyMaintenance(preparation, supervisor, ("my",), lambda: START)
+    first = asyncio.create_task(maintenance.run())
+    await entered.wait()
+    await maintenance.run()
+    release.set()
+    await first
+
+    preparation.prepare_cached.assert_called_once_with(START)
+
+
+async def test_nightly_scheduler_runs_at_four_and_shuts_down():
+    maintenance = Mock()
+    scheduler = start_nightly_scheduler(maintenance, "Europe/Saratov")
     try:
         job = scheduler.get_job("nightly-preparation")
         assert job is not None
-        assert "hour='1'" in str(job.trigger)
+        assert "hour='4'" in str(job.trigger)
         assert "minute='0'" in str(job.trigger)
     finally:
         scheduler.shutdown(wait=False)
