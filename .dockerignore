@@ -1,6 +1,7 @@
 *
 !Dockerfile
 !pyproject.toml
+!requirements.lock
 !src/
 !scripts/
 **/__pycache__/
