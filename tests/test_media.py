@@ -30,7 +30,17 @@ def completed(stdout: str = "", stderr: str = "", code: int = 0):
 def test_inspect_parses_ffprobe():
     runner = Mock(return_value=completed(json.dumps(PROBE)))
     info = MediaValidator(runner=runner).inspect(Path("/film.mp4"))
-    assert info == MediaInfo(duration=12.5, size=1000, has_audio=False)
+    assert info == MediaInfo(duration=12.5, size=1000, has_audio=False, video_codec="h264")
+    entries = runner.call_args.args[0][runner.call_args.args[0].index("-show_entries") + 1]
+    assert entries == "format=duration,size:stream=codec_type,codec_name"
+
+
+def test_inspect_detects_audio_codec():
+    data = PROBE | {"streams": [*PROBE["streams"], {"codec_type": "audio", "codec_name": "aac"}]}
+    runner = Mock(return_value=completed(json.dumps(data)))
+    info = MediaValidator(runner=runner).inspect(Path("/film.mp4"))
+    assert info.has_audio is True
+    assert info.audio_codec == "aac"
 
 
 def test_inspect_detects_audio():

@@ -13,6 +13,8 @@ class MediaInfo:
     duration: float
     size: int
     has_audio: bool
+    video_codec: str = ""
+    audio_codec: str = ""
 
 
 class MediaValidationError(RuntimeError):
@@ -31,7 +33,7 @@ class MediaValidator:
                 "-v",
                 "error",
                 "-show_entries",
-                "format=duration,size:stream=codec_type",
+                "format=duration,size:stream=codec_type,codec_name",
                 "-of",
                 "json",
                 str(path),
@@ -52,7 +54,12 @@ class MediaValidator:
         size_value = data["format"].get("size")
         size = int(size_value) if size_value is not None else path.stat().st_size
         has_audio = any(stream.get("codec_type") == "audio" for stream in streams)
-        return MediaInfo(duration, size, has_audio)
+        video = next((stream for stream in streams if stream.get("codec_type") == "video"), {})
+        audio = next((stream for stream in streams if stream.get("codec_type") == "audio"), {})
+        return MediaInfo(
+            duration, size, has_audio,
+            video.get("codec_name") or "", audio.get("codec_name") or "",
+        )
 
     def validate(self, path: Path) -> MediaInfo:
         stat = path.stat() if path.is_file() else None
