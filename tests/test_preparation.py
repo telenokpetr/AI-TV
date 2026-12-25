@@ -1,4 +1,5 @@
 import threading
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,8 @@ def media(key: str = "film") -> MediaItem:
 
 
 def service(repo, tmp_path, min_free_bytes=0):
+    normalizer = Mock()
+    normalizer.ensure.side_effect = lambda item, info=None: item
     return PreparationService(
         repo,
         Mock(),
@@ -25,6 +28,7 @@ def service(repo, tmp_path, min_free_bytes=0):
         Mock(),
         tmp_path / "normalized",
         min_free_bytes=min_free_bytes,
+        normalizer=normalizer,
     )
 
 
@@ -44,6 +48,23 @@ def test_prepare_uses_ready_media_and_saves_program(tmp_path):
     repo.save_program.assert_called_once_with(program)
     assert sum(entry.duration for entry in program.entries) == 86_400
     repo.record_event.assert_any_call("my", "prepare_success", program.start_at.isoformat() + ": 1440 entries")
+
+
+def test_ready_media_is_normalized_and_original_remains_in_repository(tmp_path):
+    original = media("film")
+    normalized_path = tmp_path / "normalized" / "film.mkv"
+    normalized = replace(original, path=normalized_path)
+    repo = configured_repo(original)
+    preparation = service(repo, tmp_path)
+    preparation.validator.validate.return_value = Mock(video_codec="av1")
+    preparation.normalizer.ensure.side_effect = lambda item, info=None: normalized
+
+    program = preparation.prepare_channel("my", START)
+
+    assert program.entries[0].path == normalized_path
+    preparation.normalizer.ensure.assert_called_once()
+    assert preparation.normalizer.ensure.call_args.args[0] == original
+    repo.upsert_media.assert_not_called()
 
 
 def test_previous_program_advances_ready_queue(tmp_path):

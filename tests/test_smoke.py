@@ -65,7 +65,12 @@ def test_published_xmltv_keeps_current_day_and_adds_next_day(repo, tmp_path):
     old = Program("my", start - timedelta(days=1), (ScheduleEntry("old", "Вчера", Path("/old.mkv"), 0, 86_400),))
     repo.save_program(old)
     repo.upsert_media(MediaItem("new", "my", "Завтра", Path("/new.mkv"), 3600, "local"))
-    preparation = PreparationService(repo, Mock(), Mock(), Mock(), tmp_path / "normalized", min_free_bytes=0)
+    normalizer = Mock()
+    normalizer.ensure.side_effect = lambda item, info=None: item
+    preparation = PreparationService(
+        repo, Mock(), Mock(), Mock(), tmp_path / "normalized",
+        min_free_bytes=0, normalizer=normalizer,
+    )
 
     result = preparation.prepare_all(start)
 

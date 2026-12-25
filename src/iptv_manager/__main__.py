@@ -10,6 +10,7 @@ from iptv_manager.curation import CatalogGateway, CurationService
 from iptv_manager.domain import CHANNEL_NAMES, SourceSpec
 from iptv_manager.scheduling import next_program_start
 from iptv_manager.media import LocalScanner, MediaValidator
+from iptv_manager.normalization import MediaNormalizer
 from iptv_manager.preparation import PreparationService, start_nightly_scheduler
 from iptv_manager.releases import refresh_releases
 from iptv_manager.repository import Repository
@@ -55,6 +56,12 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
     downloads = DownloadService(
         repo, gateway, validator, settings.data_dir / "quarantine"
     )
+    normalizer = MediaNormalizer(
+        settings.data_dir / "normalized",
+        validator,
+        timeout=settings.normalization_timeout_seconds,
+        min_free_bytes=settings.min_free_bytes,
+    )
     preparation = PreparationService(
         repo,
         downloads,
@@ -63,6 +70,7 @@ async def main(host: str = "0.0.0.0", port: int = 8000):
         settings.data_dir / "normalized",
         settings.min_free_bytes,
         settings.tvh_xmltv_socket,
+        normalizer=normalizer,
     )
     curation = CurationService(
         repo, CatalogGateway(getattr(settings, "curation_integrations", settings.data_dir / "curation-integrations.json"), gateway),

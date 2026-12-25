@@ -8,7 +8,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from iptv_manager.domain import SourceSpec
-from iptv_manager.media import ensure_audio_track
+from iptv_manager.normalization import MediaNormalizer
 from iptv_manager.scheduling import advance_queue, build_program, build_mixed_program
 
 
@@ -26,6 +26,7 @@ class PreparationService:
         normalized_dir: Path,
         min_free_bytes: int = 5 * 1024**3,
         epg_socket: str | None = None,
+        normalizer: MediaNormalizer | None = None,
     ):
         self.repo = repo
         self.downloads = download_service
@@ -34,6 +35,9 @@ class PreparationService:
         self.normalized_dir = normalized_dir
         self.min_free_bytes = min_free_bytes
         self.epg_socket = epg_socket
+        self.normalizer = normalizer or MediaNormalizer(
+            normalized_dir, media_validator, min_free_bytes=min_free_bytes,
+        )
         self._lock = threading.RLock()
 
     @contextmanager
@@ -69,8 +73,7 @@ class PreparationService:
                             series_enabled = True
                         items = self.local.scan(channel, Path(source.url))
                         for item in items:
-                            normalized = ensure_audio_track(item, self.normalized_dir)
-                            self.repo.upsert_media(normalized)
+                            self.repo.upsert_media(item)
                             if source.kind == "local_series":
                                 self.repo.register_episode(channel, item.id, item.path)
                                 scanned_episodes.add(item.id)
@@ -96,8 +99,8 @@ class PreparationService:
             ready = []
             for item in self.repo.list_ready_media(channel):
                 try:
-                    self.validator.validate(item.path)
-                    ready.append(ensure_audio_track(item, self.normalized_dir))
+                    info = self.validator.validate(item.path)
+                    ready.append(self.normalizer.ensure(item, info))
                 except Exception as error:
                     self.repo.set_media_status(item.id, "error", channel)
                     self.repo.record_event(channel, "media_invalid", f"{item.path}: {error}")

@@ -24,6 +24,7 @@ async def test_main_starts_three_workers_and_cleans_up(monkeypatch, tmp_path):
         media_dir=tmp_path / "media",
         cookie_file=None,
         min_free_bytes=0,
+        normalization_timeout_seconds=14400,
         tvh_xmltv_socket=str(tmp_path / "xmltv.sock"),
         timezone="Europe/Saratov",
         encoder="software",
