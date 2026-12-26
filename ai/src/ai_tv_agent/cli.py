@@ -17,6 +17,7 @@ from .config import (
     load_settings,
 )
 from .filters import qualified_candidates
+from .feed import refresh_new_candidates
 from .kinopoisk import KinopoiskClient, KinopoiskError, enrich_channel
 from .models import CONFIDENCE_ORDER, FEEDBACK_LABELS
 from .nas import NasClient, NasError
@@ -268,6 +269,39 @@ def cmd_harvest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_refresh(args: argparse.Namespace) -> int:
+    settings = _load(args)
+    channels = [args.channel] if args.channel else None
+    with Store(args.db) as store:
+        with SeerrClient(
+            settings.runtime.seerr_url, settings.runtime.seerr_api_key
+        ) as seerr:
+            result = refresh_new_candidates(
+                settings,
+                store,
+                seerr,
+                channels=channels,
+                pages=args.pages,
+                limit=args.limit,
+                progress=print,
+            )
+        ensure_panel_assets(
+            settings, store, Path(args.db).resolve().parent / "panel-assets", progress=print
+        )
+    for channel, item in result["channels"].items():
+        print(
+            f"{channel}: добавлено {item['added']}, "
+            f"готово к разбору {item['qualified_added']}, "
+            f"всего без вашей оценки {item['qualified_unrated_total']}"
+        )
+    print(
+        f"Итого: новых карточек {result['total_added']}, "
+        f"из них проходят фильтры {result['total_qualified_added']}. "
+        "Оценка ИИ не запускалась — карточки уже доступны для вашего выбора."
+    )
+    return 0
+
+
 def _resolve_channel(store: Store, candidate_id: str, channel: str | None) -> str:
     if channel:
         if store.get_candidate(channel, candidate_id) is None:
@@ -364,7 +398,23 @@ def cmd_panel(args: argparse.Namespace) -> int:
         ensure_panel_assets(
             settings, store, assets_dir, force=args.refresh_assets, progress=print
         )
-    app = create_app(settings, db_path, assets_dir)
+
+    def refresh_feed() -> dict[str, object]:
+        with Store(args.db) as current, SeerrClient(
+            settings.runtime.seerr_url, settings.runtime.seerr_api_key
+        ) as seerr:
+            result = refresh_new_candidates(
+                settings,
+                current,
+                seerr,
+                pages=args.refresh_pages,
+                limit=args.new_per_channel,
+                progress=print,
+            )
+            ensure_panel_assets(settings, current, assets_dir, progress=print)
+            return result
+
+    app = create_app(settings, db_path, assets_dir, refresh=refresh_feed)
     visible_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
     url = f"http://{visible_host}:{args.port}"
     print(f"Панель доступна: {url}", flush=True)
@@ -426,6 +476,15 @@ def build_parser() -> argparse.ArgumentParser:
     harvest.add_argument("--limit", type=_positive_int)
     harvest.set_defaults(func=cmd_harvest)
 
+    refresh = commands.add_parser(
+        "refresh",
+        help="подтянуть новые карточки по всем каналам и подготовить их к разбору",
+    )
+    refresh.add_argument("--channel", choices=VALID_CHANNELS)
+    refresh.add_argument("--pages", type=_positive_int, default=12)
+    refresh.add_argument("--limit", type=_positive_int, default=8)
+    refresh.set_defaults(func=cmd_refresh)
+
     report = commands.add_parser("report", help="показать рейтинг кандидатов")
     report.add_argument("--channel", choices=VALID_CHANNELS)
     report.add_argument("--top", type=_positive_int, default=10)
@@ -455,6 +514,8 @@ def build_parser() -> argparse.ArgumentParser:
     panel.add_argument("--port", type=_positive_int, default=8765)
     panel.add_argument("--no-open", action="store_true")
     panel.add_argument("--refresh-assets", action="store_true")
+    panel.add_argument("--refresh-pages", type=_positive_int, default=12)
+    panel.add_argument("--new-per-channel", type=_positive_int, default=8)
     panel.set_defaults(func=cmd_panel)
     return parser
 

@@ -118,6 +118,13 @@ def test_report_orders_by_score_and_filters_confidence(tmp_path: Path) -> None:
         assert [row["candidate_id"] for row in medium] == ["c1", "c3"]
         assert report_rows(settings, store, "my", top=1, min_confidence="medium")[0]["candidate_id"] == "c1"
         assert "Без оценки" not in {row["title"] for row in rows}
+        with_unrated = report_rows(settings, store, "my", top=None, include_unrated=True)
+        assert [row["candidate_id"] for row in with_unrated] == ["c2", "c1", "c3", "c4"]
+        unrated = next(row for row in with_unrated if row["candidate_id"] == "c4")
+        assert unrated["score"] is None
+        assert unrated["confidence"] is None
+        assert unrated["reason"] == "Оценка ИИ пока не рассчитана."
+        assert with_unrated[-1]["first_seen_at"]
 
         store.set_feedback("my", "c2", "dislike")
         assert report_rows(settings, store, "my", top=1)[0]["candidate_id"] == "c1"

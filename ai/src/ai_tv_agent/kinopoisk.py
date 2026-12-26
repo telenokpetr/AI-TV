@@ -222,12 +222,14 @@ def enrich_channel(
     force: bool = False,
     limit: int | None = None,
     qualified_only: bool = False,
+    candidate_ids: set[str] | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, int]:
     """Resolve KinoPoisk country/year metadata for one channel's candidates.
 
     Results are cached in the ``enrichment`` table. Existing successful
-    lookups and confirmed misses are reused unless ``force`` is true.
+    lookups and confirmed misses are reused unless ``force`` is true. Pass
+    ``candidate_ids`` to limit network lookups to a freshly harvested batch.
     """
     if channel not in settings.agent.channels:
         raise ValueError(f"Неизвестный канал {channel}")
@@ -238,6 +240,12 @@ def enrich_channel(
         )
     else:
         candidates = store.list_candidates(channel)
+    if candidate_ids is not None:
+        candidates = [
+            candidate
+            for candidate in candidates
+            if candidate["candidate_id"] in candidate_ids
+        ]
     counts = {"candidates": len(candidates), "looked_up": 0, "matched": 0, "not_found": 0, "errors": 0, "skipped": 0}
     pending: list[dict[str, Any]] = []
     for candidate in candidates:

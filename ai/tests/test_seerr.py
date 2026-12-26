@@ -170,3 +170,21 @@ def test_harvest_relax_uses_russian_language_query() -> None:
         assert params["language"] == "ru"
         assert params["genre"] == "10749"
         assert "voteAverageGte" not in params
+
+
+def test_harvest_kids_omits_optional_none_and_requests_russian_animation() -> None:
+    with Store(":memory:") as store:
+        fake = FakeSeerr({"movie": [row(21)], "series": [row(22)]})
+        harvest_channel(make_settings(), store, fake, "kids", pages=1)
+        assert {kind for kind, _params in fake.calls} == {"movie", "series"}
+        for _kind, params in fake.calls:
+            assert params["language"] == "ru"
+            assert params["genre"] == "16"
+            assert params["page"] == 1
+            for optional_name in (
+                "voteAverageGte",
+                "voteCountGte",
+                "primaryReleaseDateGte",
+                "firstAirDateGte",
+            ):
+                assert optional_name not in params

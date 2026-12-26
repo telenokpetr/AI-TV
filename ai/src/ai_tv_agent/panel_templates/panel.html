@@ -16,6 +16,11 @@
       </div>
     </div>
     <div class="topbar-right">
+      <div class="view-switch" id="viewSwitch" role="tablist" aria-label="Режим просмотра">
+        <button id="reviewModeBtn" class="view-btn is-active" type="button" role="tab" aria-selected="true">По одной</button>
+        <button id="catalogModeBtn" class="view-btn" type="button" role="tab" aria-selected="false">Каталог</button>
+      </div>
+      <button id="refreshBtn" class="refresh-btn" type="button" title="Найти новые карточки по всем каналам">↻ Подтянуть новые</button>
       <span class="dot"></span>
       <span id="generatedAt">загрузка…</span>
     </div>
@@ -33,7 +38,26 @@
       <div class="stats" id="channelStats"></div>
     </section>
 
-    <section class="toolbar" aria-label="Фильтры подборки">
+    <section id="reviewView" class="review-view" hidden aria-labelledby="reviewHeading">
+      <div class="review-head">
+        <div>
+          <div class="eyebrow">Разбор новых карточек</div>
+          <h2 id="reviewHeading">Очередь</h2>
+          <p id="reviewMeta" class="review-meta"></p>
+        </div>
+        <div class="review-counter"><span>Осталось</span><b id="reviewRemaining">0</b></div>
+      </div>
+      <div class="review-progress" aria-hidden="true"><span id="reviewProgressBar"></span></div>
+      <div id="reviewCardHost" class="review-card-host" aria-live="polite"></div>
+      <div id="reviewEmpty" class="state-box review-empty" hidden>
+        <div class="state-icon">✓</div>
+        <div id="reviewEmptyText">Новые карточки этого канала закончились.</div>
+        <p class="review-empty-note">Можно подтянуть следующую порцию или вернуться в каталог.</p>
+        <button id="reviewEmptyRefresh" class="primary-btn" type="button">Подтянуть новые</button>
+      </div>
+    </section>
+
+    <section class="toolbar" id="catalogToolbar" aria-label="Фильтры подборки" hidden>
       <div class="toolbar-row">
         <div class="segmented" id="typeFilter" role="group" aria-label="Тип контента"></div>
         <div class="toolbar-right">
@@ -56,12 +80,15 @@
 
     <div id="loadingState" class="state-box">Загружаю подборку…</div>
     <div id="errorState" class="state-box error" hidden></div>
-    <div id="emptyState" class="state-box" hidden>
-      <div class="state-icon">⌕</div>
-      <div>По этим фильтрам ничего нет.</div>
-      <button class="link-btn" id="resetFilters" type="button">Сбросить фильтры</button>
-    </div>
-    <section id="grid" class="grid" aria-live="polite"></section>
+
+    <section id="catalogView" hidden>
+      <div id="emptyState" class="state-box" hidden>
+        <div class="state-icon">⌕</div>
+        <div>По этим фильтрам ничего нет.</div>
+        <button class="link-btn" id="resetFilters" type="button">Сбросить фильтры</button>
+      </div>
+      <section id="grid" class="grid" aria-live="polite"></section>
+    </section>
   </main>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

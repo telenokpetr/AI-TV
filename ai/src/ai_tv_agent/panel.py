@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
@@ -75,7 +76,14 @@ def build_panel_payload(
 
     channels: list[dict[str, Any]] = []
     for key, profile in settings.agent.channels.items():
-        rows = report_rows(settings, store, key, top=None, include_disliked=True)
+        rows = report_rows(
+            settings,
+            store,
+            key,
+            top=None,
+            include_disliked=True,
+            include_unrated=True,
+        )
         enrichments = store.enrichments(key)
         feedback = store.latest_feedback_map(key)
         items: list[dict[str, Any]] = []
@@ -128,6 +136,8 @@ def build_panel_payload(
                     "feedback": fb["label"] if fb else None,
                     "feedback_label": FEEDBACK_LABELS.get(fb["label"], "") if fb else "",
                     "feedback_note": fb.get("note", "") if fb else "",
+                    "origin": row.get("origin") or candidate.get("origin") or "",
+                    "first_seen_at": row.get("first_seen_at") or candidate.get("first_seen_at") or "",
                 }
             )
         counts = {"like": 0, "neutral": 0, "dislike": 0, "unrated": 0}
@@ -139,13 +149,14 @@ def build_panel_payload(
                 counts[label] += 1
             else:
                 counts["unrated"] += 1
+        scored_items = [item["score"] for item in items if item["score"] is not None]
         channels.append(
             {
                 "key": key,
                 "title": profile.title,
                 "subtitle": CHANNEL_SUBTITLES.get(key, ""),
                 "count": len(items),
-                "avg_score": round(sum(i["score"] for i in items) / len(items), 1) if items else 0,
+                "avg_score": round(sum(scored_items) / len(scored_items), 1) if scored_items else None,
                 "counts": counts,
                 "items": items,
             }
@@ -153,9 +164,15 @@ def build_panel_payload(
     return {"generated_at": utc_now(), "channels": channels}
 
 
-def create_app(settings: Settings, db_path: str | Path, assets_dir: str | Path) -> Flask:
+def create_app(
+    settings: Settings,
+    db_path: str | Path,
+    assets_dir: str | Path,
+    refresh: Callable[[], dict[str, Any]] | None = None,
+) -> Flask:
     db_path = Path(db_path)
     assets_dir = Path(assets_dir)
+    refresh_lock = threading.Lock()
     package_dir = Path(__file__).resolve().parent
     app = Flask(
         __name__,
@@ -176,6 +193,22 @@ def create_app(settings: Settings, db_path: str | Path, assets_dir: str | Path) 
     def api_panel():
         with store() as current:
             return jsonify(build_panel_payload(settings, current, assets_dir))
+
+    @app.post("/api/refresh")
+    def api_refresh():
+        if refresh is None:
+            return jsonify({"ok": False, "error": "Обновление ленты не настроено"}), 503
+        if not refresh_lock.acquire(blocking=False):
+            return jsonify({"ok": False, "error": "Обновление уже идёт"}), 409
+        try:
+            try:
+                result = refresh()
+            except Exception as error:  # return JSON to the local panel instead of an HTML 500
+                app.logger.exception("Не удалось подтянуть новые карточки")
+                return jsonify({"ok": False, "error": f"Не удалось подтянуть новые карточки: {error}"}), 502
+            return jsonify({"ok": True, "result": result})
+        finally:
+            refresh_lock.release()
 
     @app.post("/api/feedback")
     def api_feedback():

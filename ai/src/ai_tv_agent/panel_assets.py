@@ -267,7 +267,14 @@ def ensure_panel_assets(
     enrichments = {channel: store.enrichments(channel) for channel in settings.agent.channels}
     candidates_to_resolve: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for channel in settings.agent.channels:
-        for row in report_rows(settings, store, channel, top=None):
+        for row in report_rows(
+            settings,
+            store,
+            channel,
+            top=None,
+            include_disliked=True,
+            include_unrated=True,
+        ):
             cid = row["candidate_id"]
             if not force and cid in records:
                 rec = records[cid]

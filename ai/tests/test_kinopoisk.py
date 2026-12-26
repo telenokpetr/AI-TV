@@ -148,3 +148,9 @@ def test_enrich_channel_caches_russian_and_foreign_matches(tmp_path) -> None:
         assert cached["skipped"] == 2
         assert cached["looked_up"] == 0
         assert len(kinopoisk.queries) == calls
+        only_fresh = enrich_channel(
+            settings(), store, kinopoisk, "relax", candidate_ids={"r1"}, force=True
+        )
+        assert only_fresh["candidates"] == 1
+        assert only_fresh["looked_up"] == 1
+        assert only_fresh["matched"] == 1

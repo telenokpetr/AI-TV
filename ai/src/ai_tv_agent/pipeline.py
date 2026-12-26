@@ -97,6 +97,7 @@ def report_rows(
     top: int | None = 10,
     min_confidence: str = "low",
     include_disliked: bool = False,
+    include_unrated: bool = False,
 ) -> list[dict[str, Any]]:
     profile = settings.agent.channels[channel]
     current_hash = prompt_hash(channel, profile)
@@ -113,9 +114,9 @@ def report_rows(
         if feedback.get(candidate["candidate_id"], {}).get("label") == "dislike":
             continue
         evaluation = evaluations.get(candidate["candidate_id"])
-        if not evaluation:
+        if not evaluation and not include_unrated:
             continue
-        if CONFIDENCE_ORDER[evaluation["confidence"]] < threshold:
+        if evaluation and CONFIDENCE_ORDER[evaluation["confidence"]] < threshold:
             continue
         payload = candidate["payload"]
         enrichment = enrichments.get(candidate["candidate_id"]) or {}
@@ -134,18 +135,20 @@ def report_rows(
                 "description_ru": description_ru,
                 "kind": candidate["kind"],
                 "source": payload.get("source") or "",
-                "score": evaluation["score"],
-                "confidence": evaluation["confidence"],
-                "topics": evaluation["topics"],
-                "reason": evaluation["reason"],
-                "flags": evaluation["flags"],
-                "created_at": evaluation["created_at"],
+                "score": evaluation["score"] if evaluation else None,
+                "confidence": evaluation["confidence"] if evaluation else None,
+                "topics": evaluation["topics"] if evaluation else [],
+                "reason": evaluation["reason"] if evaluation else "Оценка ИИ пока не рассчитана.",
+                "flags": evaluation["flags"] if evaluation else [],
+                "created_at": evaluation["created_at"] if evaluation else None,
+                "first_seen_at": candidate.get("first_seen_at"),
+                "origin": candidate.get("origin"),
             }
         )
     rows.sort(
         key=lambda row: (
-            -row["score"],
-            -CONFIDENCE_ORDER[row["confidence"]],
+            -(row["score"] if row["score"] is not None else -1),
+            -(CONFIDENCE_ORDER[row["confidence"]] if row["confidence"] is not None else -1),
             row["title"].casefold(),
             row["candidate_id"],
         )

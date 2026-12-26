@@ -184,7 +184,12 @@ def row_to_candidate(
 
 
 def _harvest_queries(channel: str, profile: ChannelProfile) -> list[tuple[str, dict[str, Any]]]:
-    min_year = f"{profile.min_year or 1900}-01-01"
+    def defined(values: dict[str, Any]) -> dict[str, Any]:
+        # TMDB/Seerr rejects null query values with HTTP 400. Optional channel
+        # limits should be omitted rather than serialized as None.
+        return {key: value for key, value in values.items() if value is not None}
+
+    min_year = f"{profile.min_year}-01-01" if profile.min_year is not None else None
     if channel == "my":
         base = {
             "sortBy": "popularity.desc",
@@ -192,39 +197,44 @@ def _harvest_queries(channel: str, profile: ChannelProfile) -> list[tuple[str, d
             "voteCountGte": profile.min_tmdb_votes,
         }
         return [
-            ("movie", {**base, "primaryReleaseDateGte": min_year}),
-            ("series", {**base, "firstAirDateGte": min_year}),
+            ("movie", defined({**base, "primaryReleaseDateGte": min_year})),
+            ("series", defined({**base, "firstAirDateGte": min_year})),
         ]
     if channel == "kids":
+        # Kids is a Russian-language children's channel. Its profile has no
+        # rating/votes/year thresholds, so only genuinely applicable parameters
+        # are sent. "language=ru" is what the Seerr proxy maps to Russian
+        # original-language animation for this endpoint.
         base = {
             "sortBy": "popularity.desc",
+            "language": "ru",
+            "genre": "16",
             "voteAverageGte": profile.min_tmdb_rating,
             "voteCountGte": profile.min_tmdb_votes,
-            "genre": "16",
         }
         return [
-            ("movie", {**base, "primaryReleaseDateGte": min_year}),
-            ("series", {**base, "firstAirDateGte": min_year}),
+            ("movie", defined({**base, "primaryReleaseDateGte": min_year})),
+            ("series", defined({**base, "firstAirDateGte": min_year})),
         ]
     if channel == "relax":
         return [
             (
                 "movie",
-                {
+                defined({
                     "sortBy": "popularity.desc",
                     "primaryReleaseDateGte": min_year,
                     "language": "ru",
                     "genre": "10749",
-                },
+                }),
             ),
             (
                 "series",
-                {
+                defined({
                     "sortBy": "popularity.desc",
                     "firstAirDateGte": min_year,
                     "language": "ru",
                     "genre": "18|10766",
-                },
+                }),
             ),
         ]
     raise ValueError(f"Неизвестный канал: {channel}")
@@ -287,14 +297,20 @@ def harvest_channel(
                     continue
                 seen_ids.add(candidate_id)
                 accepted.append(candidate)
+                if max_new is not None and len(accepted) >= max_new:
+                    break
             if progress:
                 progress(
                     f"[{channel}] Seerr {kind} стр.{page}: получено {len(rows)}, "
                     f"новых после фильтра {len(accepted)}"
                 )
+            if max_new is not None and len(accepted) >= max_new:
+                break
             total_pages = int(data.get("totalPages") or 0)
             if total_pages and page >= total_pages:
                 break
+        if max_new is not None and len(accepted) >= max_new:
+            break
     if max_new is not None:
         accepted = accepted[:max_new]
     if accepted:

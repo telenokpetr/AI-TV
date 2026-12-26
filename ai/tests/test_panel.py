@@ -115,6 +115,70 @@ def test_panel_http_api_saves_rating_and_serves_assets(tmp_path: Path) -> None:
     ).status_code == 400
 
 
+def test_panel_shows_unrated_harvested_card_in_review_queue(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    path = tmp_path / "agent.db"
+    store = _seeded_store(path, settings)
+    store.set_feedback("my", "tmdb:movie:1", "like")
+    store.upsert_candidates(
+        "my",
+        [
+            {
+                "id": "tmdb:movie:2",
+                "title": "Новый фильм из добора",
+                "kind": "movie",
+                "date": "2024-02-01",
+                "rating": 8.1,
+                "votes": 600,
+                "age": 12,
+            }
+        ],
+        origin="harvest",
+        deactivate_missing=False,
+    )
+    store.close()
+    with Store(path) as reopened:
+        payload = build_panel_payload(settings, reopened, tmp_path / "panel-assets")
+    channel = payload["channels"][0]
+    assert channel["count"] == 2
+    assert channel["counts"]["like"] == 1
+    assert channel["counts"]["unrated"] == 1
+    assert channel["avg_score"] == 82.0
+    new_item = next(item for item in channel["items"] if item["id"] == "tmdb:movie:2")
+    assert new_item["score"] is None
+    assert new_item["confidence"] is None
+    assert new_item["feedback"] is None
+    assert new_item["origin"] == "harvest"
+    assert new_item["first_seen_at"]
+    assert new_item["reason"] == "Оценка ИИ пока не рассчитана."
+
+
+def test_panel_refresh_endpoint_uses_callback_and_reports_unavailable(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    path = tmp_path / "agent.db"
+    store = _seeded_store(path, settings)
+    store.close()
+    assets = tmp_path / "panel-assets"
+    assets.mkdir()
+    calls: list[str] = []
+
+    def refresh():
+        calls.append("called")
+        return {"total_added": 3, "total_qualified_added": 2, "channels": {}}
+
+    client = create_app(settings, path, assets, refresh=refresh).test_client()
+    response = client.post("/api/refresh")
+    assert response.status_code == 200
+    assert response.get_json() == {
+        "ok": True,
+        "result": {"total_added": 3, "total_qualified_added": 2, "channels": {}},
+    }
+    assert calls == ["called"]
+    unavailable = create_app(settings, path, assets).test_client().post("/api/refresh")
+    assert unavailable.status_code == 503
+    assert unavailable.get_json()["ok"] is False
+
+
 def test_youtube_description_cleanup_drops_promo_and_timestamps() -> None:
     raw = (
         "Наш сайт: https://example.test\n"
