@@ -19,6 +19,7 @@ from .config import (
 from .filters import qualified_candidates
 from .feed import refresh_new_candidates
 from .kinopoisk import KinopoiskClient, KinopoiskError, enrich_channel
+from .localization import localize_tmdb_candidates
 from .models import CONFIDENCE_ORDER, FEEDBACK_LABELS
 from .nas import NasClient, NasError
 from .ollama import OllamaClient, OllamaError
@@ -291,6 +292,7 @@ def cmd_refresh(args: argparse.Namespace) -> int:
     for channel, item in result["channels"].items():
         print(
             f"{channel}: добавлено {item['added']}, "
+            f"локализовано {item['localization']['updated']}, "
             f"готово к разбору {item['qualified_added']}, "
             f"всего без вашей оценки {item['qualified_unrated_total']}"
         )
@@ -300,6 +302,27 @@ def cmd_refresh(args: argparse.Namespace) -> int:
         "Оценка ИИ не запускалась — карточки уже доступны для вашего выбора."
     )
     return 0
+
+
+def cmd_localize(args: argparse.Namespace) -> int:
+    settings = _load(args)
+    channels = [args.channel] if args.channel else None
+    with Store(args.db) as store, SeerrClient(
+        settings.runtime.seerr_url, settings.runtime.seerr_api_key
+    ) as seerr:
+        result = localize_tmdb_candidates(
+            store,
+            seerr,
+            channels=channels,
+            force=args.force,
+            progress=print,
+        )
+    print(
+        "Локализация TMDB: "
+        f"кандидатов {result['candidates']}, обновлено {result['updated']}, "
+        f"пропущено {result['skipped']}, ошибок {result['errors']}"
+    )
+    return 0 if result["errors"] == 0 else 1
 
 
 def _resolve_channel(store: Store, candidate_id: str, channel: str | None) -> str:
@@ -484,6 +507,14 @@ def build_parser() -> argparse.ArgumentParser:
     refresh.add_argument("--pages", type=_positive_int, default=12)
     refresh.add_argument("--limit", type=_positive_int, default=8)
     refresh.set_defaults(func=cmd_refresh)
+
+    localize = commands.add_parser(
+        "localize",
+        help="заполнить русские названия, жанры, страны и описания карточек TMDB",
+    )
+    localize.add_argument("--channel", choices=VALID_CHANNELS)
+    localize.add_argument("--force", action="store_true")
+    localize.set_defaults(func=cmd_localize)
 
     report = commands.add_parser("report", help="показать рейтинг кандидатов")
     report.add_argument("--channel", choices=VALID_CHANNELS)

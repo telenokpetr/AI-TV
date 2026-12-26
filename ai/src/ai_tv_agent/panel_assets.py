@@ -134,6 +134,7 @@ def _fetch_tmdb_meta(client: httpx.Client, settings: Settings, candidate_id: str
     try:
         response = client.get(
             f"{base}{section}/{raw_id}",
+            params={"language": "ru-RU"},
             headers={
                 "X-Api-Key": settings.runtime.seerr_api_key,
                 "Accept-Language": "ru",

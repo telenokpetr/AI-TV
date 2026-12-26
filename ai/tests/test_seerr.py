@@ -46,6 +46,7 @@ def test_seerr_client_uses_api_key_language_and_endpoint() -> None:
         data = client.discover(
             "movie", {"page": 1, "voteAverageGte": 7.5, "genre": "16"}
         )
+        client.details("movie", 496243, language="ru-RU")
     finally:
         client.close()
     assert data["results"][0]["id"] == 1
@@ -53,6 +54,8 @@ def test_seerr_client_uses_api_key_language_and_endpoint() -> None:
     assert seen[0].headers["x-api-key"] == "seerr-key"
     assert seen[0].headers["accept-language"] == "ru"
     assert seen[0].url.params["genre"] == "16"
+    assert seen[1].url.path == "/api/v1/movie/496243"
+    assert seen[1].url.params["language"] == "ru-RU"
 
 
 def test_seerr_auth_error_is_clear() -> None:

@@ -131,6 +131,10 @@ def test_panel_shows_unrated_harvested_card_in_review_queue(tmp_path: Path) -> N
                 "rating": 8.1,
                 "votes": 600,
                 "age": 12,
+                "localized_title": "Локализованный фильм",
+                "localized_countries": ["Южная Корея"],
+                "localized_genres": ["драма"],
+                "localized_year": 2024,
             }
         ],
         origin="harvest",
@@ -148,6 +152,11 @@ def test_panel_shows_unrated_harvested_card_in_review_queue(tmp_path: Path) -> N
     assert new_item["score"] is None
     assert new_item["confidence"] is None
     assert new_item["feedback"] is None
+    assert new_item["title"] == "Локализованный фильм"
+    assert new_item["original_title"] == "Новый фильм из добора"
+    assert new_item["countries"] == ["Южная Корея"]
+    assert new_item["genres"] == ["драма"]
+    assert new_item["year"] == 2024
     assert new_item["origin"] == "harvest"
     assert new_item["first_seen_at"]
     assert new_item["reason"] == "Оценка ИИ пока не рассчитана."

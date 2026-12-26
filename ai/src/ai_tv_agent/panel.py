@@ -34,6 +34,13 @@ OFFICIAL_LABEL = {"like": "like", "neutral": "skip", "dislike": "dislike", "skip
 
 
 def _year_of(candidate: dict[str, Any], enrichment: dict[str, Any]) -> int | None:
+    payload = candidate.get("payload", {})
+    localized_year = payload.get("localized_year") if isinstance(payload, dict) else None
+    try:
+        if localized_year is not None:
+            return int(localized_year)
+    except (TypeError, ValueError):
+        pass
     if enrichment.get("year"):
         try:
             return int(enrichment["year"])
@@ -46,6 +53,9 @@ def _year_of(candidate: dict[str, Any], enrichment: dict[str, Any]) -> int | Non
 
 
 def _genres_of(payload: dict[str, Any], enrichment: dict[str, Any]) -> list[str]:
+    localized = payload.get("localized_genres")
+    if isinstance(localized, list) and localized:
+        return [str(name) for name in localized if name]
     names = enrichment.get("genres")
     if isinstance(names, list) and names:
         return [str(name) for name in names if name]
@@ -125,7 +135,11 @@ def build_panel_payload(
                     "url": str(payload.get("url") or ""),
                     "year": _year_of(candidate, enrichment),
                     "genres": _genres_of(payload, enrichment),
-                    "countries": enrichment.get("countries") if isinstance(enrichment.get("countries"), list) else [],
+                    "countries": (
+                        payload.get("localized_countries")
+                        if isinstance(payload.get("localized_countries"), list) and payload.get("localized_countries")
+                        else enrichment.get("countries") if isinstance(enrichment.get("countries"), list) else []
+                    ),
                     "duration_min": round(float(payload["duration"]) / 60) if payload.get("duration") else None,
                     "views": payload.get("views"),
                     "rating": payload.get("rating"),

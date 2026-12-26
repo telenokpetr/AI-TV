@@ -64,7 +64,9 @@ class FakeSeerr:
             "totalPages": 1,
         }
 
-    def details(self, kind: str, item_id: int) -> dict[str, object]:
+    def details(
+        self, kind: str, item_id: int, *, language: str | None = None
+    ) -> dict[str, object]:
         return {
             "releases": {
                 "results": [
@@ -93,6 +95,8 @@ def test_refresh_pulls_fresh_batches_for_every_channel_and_repeats() -> None:
         }
         assert first["channels"]["my"]["qualified_added"] == 2
         assert first["channels"]["kids"]["qualified_added"] == 2
+        assert first["channels"]["my"]["localization"]["updated"] == 2
+        assert first["channels"]["kids"]["localization"]["updated"] == 2
         # Without enrichment Relax cannot confirm Russian origin and stays hidden.
         assert first["channels"]["relax"]["qualified_added"] == 0
         for channel in ("my", "kids", "relax"):

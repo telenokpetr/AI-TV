@@ -6,6 +6,7 @@ from typing import Any, Callable
 from .config import Settings
 from .filters import qualified_candidates
 from .kinopoisk import KinopoiskClient, KinopoiskError, enrich_channel
+from .localization import localize_tmdb_candidates
 from .seerr import SeerrClient, harvest_channel
 from .store import Store
 
@@ -73,6 +74,13 @@ def refresh_new_candidates(
                 for item in store.list_candidates(channel, active_only=False)
             }
             added = sorted(after - before)
+            localization = localize_tmdb_candidates(
+                store,
+                seerr,
+                channels=[channel],
+                candidate_ids=set(added),
+                progress=progress,
+            )
             enrichment: dict[str, Any]
             if not added:
                 enrichment = {"skipped": "новых карточек нет"}
@@ -104,6 +112,7 @@ def refresh_new_candidates(
                 "added": len(added),
                 "added_ids": added,
                 "harvest": harvested,
+                "localization": localization,
                 "enrichment": enrichment,
                 "qualified_added": len(fresh_qualified),
                 "qualified_added_ids": fresh_qualified,

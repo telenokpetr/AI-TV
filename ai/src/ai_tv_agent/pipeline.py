@@ -120,7 +120,15 @@ def report_rows(
             continue
         payload = candidate["payload"]
         enrichment = enrichments.get(candidate["candidate_id"]) or {}
-        if enrichment.get("matched"):
+        localized_title = str(payload.get("localized_title") or "").strip()
+        localized_overview = str(payload.get("localized_overview") or "").strip()
+        if localized_title:
+            # TMDB ru-RU metadata is authoritative for translated cards. It also
+            # prevents a wrong/ambiguous KinoPoisk match (e.g. a same-titled short
+            # film) from replacing the correct Russian title.
+            title_ru = localized_title
+            description_ru = localized_overview
+        elif enrichment.get("matched"):
             title_ru = str(enrichment.get("name") or "").strip() or candidate["title"]
             description_ru = str(enrichment.get("short_description") or "").strip()
         else:

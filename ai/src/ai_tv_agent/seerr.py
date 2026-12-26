@@ -92,9 +92,12 @@ class SeerrClient:
         endpoint = "discover/movies" if kind == "movie" else "discover/tv"
         return self._get_json(endpoint, params)
 
-    def details(self, kind: str, item_id: int) -> dict[str, Any]:
+    def details(
+        self, kind: str, item_id: int, *, language: str | None = None
+    ) -> dict[str, Any]:
         endpoint = ("movie/" if kind == "movie" else "tv/") + str(item_id)
-        return self._get_json(endpoint)
+        params = {"language": language} if language else None
+        return self._get_json(endpoint, params)
 
 
 def age_value(value: Any) -> int | None:
