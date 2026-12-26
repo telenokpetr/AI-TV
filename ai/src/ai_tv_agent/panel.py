@@ -28,6 +28,8 @@ YOUTUBE_GROUP_LABELS = {
     "compot": "Компот",
     "similar_cartoon": "Похожие мультфильмы",
     "similar": "Похожие ролики",
+    "gaming_show": "Игровые шоу",
+    "kids_vlog": "Детские блоги",
 }
 FEEDBACK_LABELS = {"like": "Нравится", "skip": "Нейтрально", "dislike": "Не нравится"}
 OFFICIAL_LABEL = {"like": "like", "neutral": "skip", "dislike": "dislike", "skip": "skip"}

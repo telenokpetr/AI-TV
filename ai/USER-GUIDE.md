@@ -189,7 +189,7 @@ cd C:\Users\Admin\Downloads\ai-tv-agent
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Ожидаемо: **64 passed**.
+Ожидаемо: **67 passed**.
 
 Запустить копию из репозитория на другом ПК (необязательно):
 
