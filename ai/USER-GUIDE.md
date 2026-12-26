@@ -141,6 +141,20 @@ Seerr/TMDB (`language=ru-RU`) и обновляет постеры. Страны
 .\ai-tv-agent.cmd localize
 ```
 
+Продублировать оценки из одного канала в другой (например, любимые
+мультфильмы из Kids в My или выбранные драмы из My в Relax):
+
+```powershell
+.\ai-tv-agent.cmd copy-ratings --from-channel kids --to-channel my --all-rated
+.\ai-tv-agent.cmd copy-ratings --from-channel my --to-channel relax --candidate-id tmdb:movie:398818 --candidate-id tmdb:movie:776503
+```
+
+Оценка переносится один-в-один (`like`/`skip`/`dislike`), существующие
+оценки в целевом канале не перезаписываются. Ручная копия имеет приоритет
+над автоматическими фильтрами канала (например, зарубежная мелодрама в
+Relax или мультфильм без года в My остаются видимыми), но её можно скрыть
+через `blocked_candidate_ids`.
+
 ## 4. Проверка и обслуживание панели
 
 Обновить постеры, превью и описания из интернета:
@@ -172,7 +186,7 @@ cd C:\Users\Admin\Downloads\ai-tv-agent
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Ожидаемо: **59 passed**.
+Ожидаемо: **62 passed**.
 
 Запустить копию из репозитория на другом ПК (необязательно):
 

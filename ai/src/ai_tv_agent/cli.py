@@ -16,6 +16,7 @@ from .config import (
     Settings,
     load_settings,
 )
+from .channel_copy import copy_rated_candidates
 from .filters import qualified_candidates
 from .feed import refresh_new_candidates
 from .kinopoisk import KinopoiskClient, KinopoiskError, enrich_channel
@@ -325,6 +326,25 @@ def cmd_localize(args: argparse.Namespace) -> int:
     return 0 if result["errors"] == 0 else 1
 
 
+def cmd_copy_ratings(args: argparse.Namespace) -> int:
+    with Store(args.db) as store:
+        result = copy_rated_candidates(
+            store,
+            args.source_channel,
+            args.target_channel,
+            candidate_ids=args.candidate_id,
+            all_rated=args.all_rated,
+        )
+    print(
+        f"Перенос {result['source_channel']} → {result['target_channel']}: "
+        f"скопировано {result['copied']} из {result['requested']}, "
+        f"уже были оценены в целевом {result['already_rated']}, "
+        f"без оценки в источнике {result['no_rating']}, "
+        f"не найдено {result['missing_source']}."
+    )
+    return 0
+
+
 def _resolve_channel(store: Store, candidate_id: str, channel: str | None) -> str:
     if channel:
         if store.get_candidate(channel, candidate_id) is None:
@@ -515,6 +535,17 @@ def build_parser() -> argparse.ArgumentParser:
     localize.add_argument("--channel", choices=VALID_CHANNELS)
     localize.add_argument("--force", action="store_true")
     localize.set_defaults(func=cmd_localize)
+
+    copy_ratings = commands.add_parser(
+        "copy-ratings",
+        help="продублировать карточки с вашими оценками в другой канал",
+    )
+    copy_ratings.add_argument("--from-channel", dest="source_channel", choices=VALID_CHANNELS, required=True)
+    copy_ratings.add_argument("--to-channel", dest="target_channel", choices=VALID_CHANNELS, required=True)
+    copy_selector = copy_ratings.add_mutually_exclusive_group(required=True)
+    copy_selector.add_argument("--all-rated", action="store_true")
+    copy_selector.add_argument("--candidate-id", action="append")
+    copy_ratings.set_defaults(func=cmd_copy_ratings)
 
     report = commands.add_parser("report", help="показать рейтинг кандидатов")
     report.add_argument("--channel", choices=VALID_CHANNELS)
