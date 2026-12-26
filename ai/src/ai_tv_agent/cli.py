@@ -1,0 +1,495 @@
+from __future__ import annotations
+
+import argparse
+import sys
+import webbrowser
+from dataclasses import replace
+from pathlib import Path
+from typing import Sequence
+
+from .config import (
+    DEFAULT_CONFIG_PATH,
+    DEFAULT_DB_PATH,
+    DEFAULT_ENV_PATH,
+    VALID_CHANNELS,
+    ConfigError,
+    Settings,
+    load_settings,
+)
+from .filters import qualified_candidates
+from .kinopoisk import KinopoiskClient, KinopoiskError, enrich_channel
+from .models import CONFIDENCE_ORDER, FEEDBACK_LABELS
+from .nas import NasClient, NasError
+from .ollama import OllamaClient, OllamaError
+from .pipeline import evaluate, report_rows, sync_catalog
+from .panel import create_app
+from .panel_assets import ensure_panel_assets
+from .prompts import prompt_hash
+from .seerr import SeerrClient, SeerrError, harvest_channel
+from .store import Store, StoreError
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("нужно целое число") from error
+    if value < 1:
+        raise argparse.ArgumentTypeError("число должно быть больше нуля")
+    return value
+
+
+def _batch_size(text: str) -> int:
+    value = _positive_int(text)
+    if value > 20:
+        raise argparse.ArgumentTypeError("batch-size должен быть не больше 20")
+    return value
+
+
+def _load(args: argparse.Namespace) -> Settings:
+    return load_settings(Path(args.config), Path(args.env_file))
+
+
+def _nas(settings: Settings) -> NasClient:
+    runtime = settings.runtime
+    cfg = settings.agent.nas
+    return NasClient(
+        runtime.nas_base_url,
+        runtime.nas_admin_user,
+        runtime.nas_admin_password,
+        timeout_s=cfg.timeout_s,
+        connect_timeout_s=cfg.connect_timeout_s,
+        max_retries=cfg.max_retries,
+    )
+
+
+def _ollama(settings: Settings) -> OllamaClient:
+    runtime = settings.runtime
+    cfg = settings.agent.evaluation
+    return OllamaClient(
+        runtime.ollama_url,
+        connect_timeout_s=cfg.connect_timeout_s,
+        read_timeout_s=cfg.timeout_s,
+    )
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    settings = _load(args)
+    runtime = settings.runtime
+    print(f"Конфигурация: {settings.config_path}")
+    print(f"Профили: {', '.join(settings.agent.channels)}")
+    print(f"NAS: {runtime.nas_base_url}")
+    print(f"Ollama: {runtime.ollama_url}; модель: {runtime.ollama_model}")
+    print("Секреты: загружены (значения не выводятся)")
+
+    with _nas(settings) as nas:
+        health = nas.health()
+        remote = nas.list_channels()
+        available = {
+            str(item.get("key"))
+            for item in remote
+            if isinstance(item, dict) and item.get("key")
+        }
+        missing = [key for key in settings.agent.channels if key not in available]
+        if missing:
+            raise NasError("NAS не вернул каналы: " + ", ".join(missing))
+        counts = {
+            channel: len(nas.get_curation(channel)["items"])
+            for channel in settings.agent.channels
+        }
+    with _ollama(settings) as ollama:
+        if not ollama.has_model(runtime.ollama_model):
+            raise OllamaError(
+                f"Модель {runtime.ollama_model} не найдена в Ollama. "
+                "Проверьте OLLAMA_MODEL и установленные модели."
+            )
+    print(
+        f"NAS: OK (/health: {health.get('status', 'ok')}); каталог: "
+        + ", ".join(f"{channel}={count}" for channel, count in counts.items())
+    )
+    print("Ollama: OK")
+    return 0
+
+
+def cmd_sync_catalog(args: argparse.Namespace) -> int:
+    settings = _load(args)
+    with _nas(settings) as nas, Store(args.db) as store:
+        result = sync_catalog(settings, nas, store)
+    print("Каталог синхронизирован:")
+    for channel, counts in result["channels"].items():
+        print(
+            f"  {channel}: получено {counts['received']}, новых {counts['new']}, "
+            f"изменено {counts['changed']}, без изменений {counts['unchanged']}, "
+            f"неактивных {counts['inactive']}"
+        )
+    return 0
+
+
+def cmd_evaluate(args: argparse.Namespace) -> int:
+    settings = _load(args)
+    if args.batch_size:
+        evaluation = settings.agent.evaluation.model_copy(
+            update={"batch_size": args.batch_size}
+        )
+        settings = replace(
+            settings,
+            agent=settings.agent.model_copy(update={"evaluation": evaluation}),
+        )
+    channels = [args.channel] if args.channel else list(settings.agent.channels)
+    with Store(args.db) as store:
+        with _ollama(settings) as ollama:
+            if not ollama.has_model(settings.runtime.ollama_model):
+                raise OllamaError(
+                    f"Модель {settings.runtime.ollama_model} не найдена в Ollama"
+                )
+
+            def progress(message: str) -> None:
+                print(message, flush=True)
+
+            result = evaluate(
+                settings,
+                ollama,
+                store,
+                channels=channels,
+                force=args.force,
+                limit=args.limit,
+                progress=progress,
+            )
+    print(f"Готово: запуск #{result['run_id']}, статус {result['status']}")
+    for channel, counts in result["channels"].items():
+        print(
+            f"  {channel}: прошло фильтры {counts.get('qualified', '?')}, "
+            f"отсеяно {counts.get('rejected_by_filters', '?')}, "
+            f"оценено {counts['evaluated']}, ошибок {counts['failed']}, "
+            f"уже было {counts['already_evaluated']}, "
+            f"не обработано {counts['not_processed']}"
+        )
+    if result["status"] != "ok":
+        print("Есть ошибки оценки. Подробности сохранены в evaluations.", file=sys.stderr)
+    return 0 if result["status"] == "ok" else 1
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    settings = _load(args)
+    channels = [args.channel] if args.channel else list(settings.agent.channels)
+    with Store(args.db) as store:
+        for channel in channels:
+            profile = settings.agent.channels[channel]
+            current_hash = prompt_hash(channel, profile)
+            evaluations = store.latest_successes(
+                channel, settings.runtime.ollama_model, current_hash
+            )
+            enrichments = store.enrichments(channel)
+            qualified, _rejected = qualified_candidates(
+                store, channel, profile, enrichments
+            )
+            total = len(qualified)
+            rows = report_rows(
+                settings,
+                store,
+                channel,
+                top=args.top,
+                min_confidence=args.min_confidence,
+            )
+            print(
+                f"\n=== {profile.title} ({channel}): "
+                f"оценено {len(evaluations)} из {total}, показано {len(rows)} ==="
+            )
+            if not rows:
+                if not evaluations:
+                    print("  Оценок для текущего профиля пока нет.")
+                else:
+                    print("  Нет оценок с выбранной уверенностью.")
+                continue
+            for index, row in enumerate(rows, 1):
+                display_title = row.get("title_ru") or row["title"]
+                original_note = ""
+                if display_title.casefold() != row["title"].casefold():
+                    original_note = f" (оригинал: {row['title']})"
+                print(
+                    f"{index:2}. {row['score']:3}/100 · {row['confidence']:<6} · "
+                    f"{row['kind'] or '?'} · {display_title}{original_note}"
+                )
+                print(f"    id: {row['candidate_id']}")
+                if row.get("description_ru"):
+                    print(f"    описание: {row['description_ru']}")
+                if row["topics"]:
+                    print("    темы: " + ", ".join(row["topics"]))
+                print(f"    {row['reason']}")
+                if row["flags"]:
+                    print("    flags: " + ", ".join(row["flags"]))
+    return 0
+
+
+def cmd_enrich(args: argparse.Namespace) -> int:
+    settings = _load(args)
+    with Store(args.db) as store:
+        with KinopoiskClient(settings.runtime.kinopoisk_token) as kinopoisk:
+            result = enrich_channel(
+                settings,
+                store,
+                kinopoisk,
+                args.channel,
+                force=args.force,
+                limit=args.limit,
+                qualified_only=args.qualified_only,
+                progress=print,
+            )
+    print(
+        "Кинопоиск: "
+        f"кандидатов {result['candidates']}, найдено {result['matched']}, "
+        f"не найдено {result['not_found']}, ошибок {result['errors']}, "
+        f"пропущено по кэшу {result['skipped']}"
+    )
+    return 0 if result["errors"] == 0 else 1
+
+
+def cmd_harvest(args: argparse.Namespace) -> int:
+    settings = _load(args)
+    with Store(args.db) as store:
+        with SeerrClient(
+            settings.runtime.seerr_url, settings.runtime.seerr_api_key
+        ) as seerr:
+            result = harvest_channel(
+                settings,
+                store,
+                seerr,
+                args.channel,
+                pages=args.pages,
+                max_new=args.limit,
+                progress=print,
+            )
+    print(
+        "Новые кандидаты: "
+        f"страниц {result['pages']}, получено {result['fetched']}, "
+        f"отсеяно фильтрами {result['skipped_by_filter']}, "
+        f"добавлено новых {result['new']}, изменено {result['changed']}"
+    )
+    return 0
+
+
+def _resolve_channel(store: Store, candidate_id: str, channel: str | None) -> str:
+    if channel:
+        if store.get_candidate(channel, candidate_id) is None:
+            raise ValueError(
+                f"Кандидат {candidate_id} не найден в канале {channel}. "
+                "Сначала выполните sync-catalog."
+            )
+        return channel
+    options = store.channels_for_candidate(candidate_id)
+    if not options:
+        raise ValueError(
+            f"Кандидат {candidate_id} не найден. Сначала выполните sync-catalog."
+        )
+    if len(options) > 1:
+        raise ValueError(
+            f"Кандидат есть в нескольких каналах ({', '.join(options)}); "
+            "укажите --channel."
+        )
+    return options[0]
+
+
+def cmd_feedback(args: argparse.Namespace) -> int:
+    settings = _load(args)
+    with Store(args.db) as store:
+        channel = _resolve_channel(store, args.candidate_id, args.channel)
+        store.add_feedback(
+            channel, args.candidate_id, args.label, args.note or ""
+        )
+    print(f"Сохранено: {channel} / {args.candidate_id}: {args.label}")
+    return 0
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    settings = _load(args)
+    with Store(args.db) as store:
+        channel = _resolve_channel(store, args.candidate_id, args.channel)
+        candidate = store.get_candidate(channel, args.candidate_id)
+        assert candidate is not None
+        payload = candidate["payload"]
+        enriched = store.get_enrichment(channel, args.candidate_id)
+        enriched_payload = enriched["payload"] if enriched else {}
+        title_ru = (
+            enriched_payload.get("name")
+            if enriched_payload.get("matched")
+            else None
+        ) or candidate["title"]
+        print(f"{title_ru}")
+        if title_ru.casefold() != candidate["title"].casefold():
+            print(f"Оригинальное название: {candidate['title']}")
+        if enriched_payload.get("short_description"):
+            print(f"Описание: {enriched_payload['short_description']}")
+        if enriched_payload.get("matched"):
+            print(
+                "КиноПоиск: "
+                f"год {enriched_payload.get('year', '—')}, "
+                f"страны {', '.join(enriched_payload.get('countries') or []) or '—'}"
+            )
+        print(f"Канал: {channel}; тип: {candidate['kind']}; источник: {payload.get('source', '—')}")
+        if payload.get("date"):
+            print(f"Дата: {payload['date']}")
+        if payload.get("url"):
+            print(f"URL: {payload['url']}")
+        evaluation = store.latest_evaluation_any(channel, args.candidate_id)
+        if evaluation:
+            print(
+                f"Последняя оценка: {evaluation['score']}/100, "
+                f"уверенность {evaluation['confidence']}; "
+                f"{evaluation['model']} / {evaluation['prompt_hash']} / "
+                f"{evaluation['created_at']}"
+            )
+            if evaluation["topics"]:
+                print("Темы: " + ", ".join(evaluation["topics"]))
+            print("Причина: " + str(evaluation["reason"]))
+            if evaluation["flags"]:
+                print("Flags: " + ", ".join(evaluation["flags"]))
+        else:
+            print("Оценки ИИ пока нет.")
+        feedback = store.feedback_for_candidate(channel, args.candidate_id)
+        if feedback:
+            print("Ваши оценки:")
+            for item in feedback:
+                note = f" — {item['note']}" if item["note"] else ""
+                print(f"  {item['created_at']}: {item['label']}{note}")
+        else:
+            print("Ваших оценок пока нет.")
+    return 0
+
+
+def cmd_panel(args: argparse.Namespace) -> int:
+    settings = _load(args)
+    db_path = Path(args.db).resolve()
+    assets_dir = db_path.parent / "panel-assets"
+    with Store(args.db) as store:
+        ensure_panel_assets(
+            settings, store, assets_dir, force=args.refresh_assets, progress=print
+        )
+    app = create_app(settings, db_path, assets_dir)
+    visible_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
+    url = f"http://{visible_host}:{args.port}"
+    print(f"Панель доступна: {url}", flush=True)
+    if not args.no_open:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+    try:
+        app.run(host=args.host, port=args.port, debug=False, threaded=True, use_reloader=False)
+    except OSError as error:
+        raise ValueError(f"Не удалось запустить панель на {url}: {error}") from error
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ai-tv-agent",
+        description="Локальный ИИ-агент подбора для AI-TV (этап 0: dry-run)",
+    )
+    parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    parser.add_argument("--env-file", default=str(DEFAULT_ENV_PATH))
+    parser.add_argument("--db", default=str(DEFAULT_DB_PATH))
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    doctor = commands.add_parser("doctor", help="проверить конфигурацию, NAS и Ollama")
+    doctor.set_defaults(func=cmd_doctor)
+
+    sync = commands.add_parser("sync-catalog", help="прочитать каталог кандидатов из NAS")
+    sync.set_defaults(func=cmd_sync_catalog)
+
+    evaluation = commands.add_parser(
+        "evaluate", help="оценить кандидатов локальной моделью qwen3:8b"
+    )
+    evaluation.add_argument("--channel", choices=VALID_CHANNELS)
+    evaluation.add_argument("--limit", type=_positive_int)
+    evaluation.add_argument("--batch-size", type=_batch_size)
+    evaluation.add_argument("--force", action="store_true")
+    evaluation.set_defaults(func=cmd_evaluate)
+
+    enrich = commands.add_parser(
+        "enrich", help="получить страны и годы кандидатов из КиноПоиска"
+    )
+    enrich.add_argument("--channel", choices=VALID_CHANNELS, default="relax")
+    enrich.add_argument("--limit", type=_positive_int)
+    enrich.add_argument("--force", action="store_true")
+    enrich.add_argument(
+        "--qualified-only",
+        action="store_true",
+        help="запрашивать только кандидатов, уже прошедших жёсткие фильтры",
+    )
+    enrich.set_defaults(func=cmd_enrich)
+
+    harvest = commands.add_parser(
+        "harvest", help="добавить новых кандидатов из TMDB/Seerr"
+    )
+    harvest.add_argument("--channel", choices=VALID_CHANNELS, required=True)
+    harvest.add_argument("--pages", type=_positive_int, default=1)
+    harvest.add_argument("--limit", type=_positive_int)
+    harvest.set_defaults(func=cmd_harvest)
+
+    report = commands.add_parser("report", help="показать рейтинг кандидатов")
+    report.add_argument("--channel", choices=VALID_CHANNELS)
+    report.add_argument("--top", type=_positive_int, default=10)
+    report.add_argument(
+        "--min-confidence",
+        choices=tuple(CONFIDENCE_ORDER),
+        default="low",
+    )
+    report.set_defaults(func=cmd_report)
+
+    feedback = commands.add_parser("feedback", help="сохранить вашу оценку кандидата")
+    feedback.add_argument("candidate_id")
+    feedback.add_argument("label", choices=FEEDBACK_LABELS)
+    feedback.add_argument("--channel", choices=VALID_CHANNELS)
+    feedback.add_argument("--note", default="")
+    feedback.set_defaults(func=cmd_feedback)
+
+    show = commands.add_parser("show", help="показать карточку кандидата")
+    show.add_argument("candidate_id")
+    show.add_argument("--channel", choices=VALID_CHANNELS)
+    show.set_defaults(func=cmd_show)
+
+    panel = commands.add_parser(
+        "panel", help="открыть локальную веб-панель с подборками и оценками"
+    )
+    panel.add_argument("--host", default="127.0.0.1")
+    panel.add_argument("--port", type=_positive_int, default=8765)
+    panel.add_argument("--no-open", action="store_true")
+    panel.add_argument("--refresh-assets", action="store_true")
+    panel.set_defaults(func=cmd_panel)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+        except (AttributeError, OSError, ValueError):
+            pass
+    args = build_parser().parse_args(argv)
+    try:
+        return int(args.func(args) or 0)
+    except ConfigError as error:
+        print(f"Ошибка конфигурации: {error}", file=sys.stderr)
+        return 2
+    except (
+        NasError,
+        OllamaError,
+        StoreError,
+        KinopoiskError,
+        SeerrError,
+        ValueError,
+        KeyError,
+    ) as error:
+        if isinstance(error, KeyError) and error.args:
+            message = str(error.args[0])
+        else:
+            message = str(error)
+        print(f"Ошибка: {message}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Прервано.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

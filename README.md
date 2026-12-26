@@ -261,3 +261,8 @@ docker compose build controller
 Python-зависимости сборки зафиксированы в requirements.lock, базовые образы — по digest. Обновляйте фиксации после проверки тестов и аппаратного кодирования.
 
 [Автоподбор фильмов, сериалов и игровых видео](docs/curation.md)
+
+
+## AI-агент (экспериментальная ветка `ai`)
+
+Исходники, промежуточный итог и инструкция: [ai/README.md](ai/README.md), [ai/INTERIM-SUMMARY.md](ai/INTERIM-SUMMARY.md), [ai/USER-GUIDE.md](ai/USER-GUIDE.md).

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI-TV · Панель подбора</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='panel.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">AI-TV</span>
+      <div>
+        <div class="brand-title">Панель подбора</div>
+        <div class="brand-sub">Смотрите карточки и ставьте оценки</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="dot"></span>
+      <span id="generatedAt">загрузка…</span>
+    </div>
+  </header>
+
+  <main class="page">
+    <nav class="channel-tabs" id="channelTabs" aria-label="Каналы"></nav>
+
+    <section class="hero">
+      <div class="hero-copy">
+        <div class="eyebrow">Подборка канала</div>
+        <h1 id="channelTitle">Загрузка…</h1>
+        <p id="channelSubtitle"></p>
+      </div>
+      <div class="stats" id="channelStats"></div>
+    </section>
+
+    <section class="toolbar" aria-label="Фильтры подборки">
+      <div class="toolbar-row">
+        <div class="segmented" id="typeFilter" role="group" aria-label="Тип контента"></div>
+        <div class="toolbar-right">
+          <label class="search">
+            <span class="search-icon">⌕</span>
+            <input id="searchInput" type="search" placeholder="Поиск по названию или описанию" autocomplete="off">
+          </label>
+          <select id="sortSelect" class="sort-select" aria-label="Сортировка">
+            <option value="score-desc">Сначала высокий score</option>
+            <option value="score-asc">Сначала низкий score</option>
+            <option value="title">По названию</option>
+          </select>
+        </div>
+      </div>
+      <div class="toolbar-row filter-row">
+        <div class="rating-filters" id="ratingFilter" role="group" aria-label="Мои оценки"></div>
+        <div class="result-count" id="resultCount"></div>
+      </div>
+    </section>
+
+    <div id="loadingState" class="state-box">Загружаю подборку…</div>
+    <div id="errorState" class="state-box error" hidden></div>
+    <div id="emptyState" class="state-box" hidden>
+      <div class="state-icon">⌕</div>
+      <div>По этим фильтрам ничего нет.</div>
+      <button class="link-btn" id="resetFilters" type="button">Сбросить фильтры</button>
+    </div>
+    <section id="grid" class="grid" aria-live="polite"></section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="{{ url_for('static', filename='panel.js') }}"></script>
+</body>
+</html>
