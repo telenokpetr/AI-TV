@@ -119,6 +119,12 @@ def test_report_orders_by_score_and_filters_confidence(tmp_path: Path) -> None:
         assert report_rows(settings, store, "my", top=1, min_confidence="medium")[0]["candidate_id"] == "c1"
         assert "Без оценки" not in {row["title"] for row in rows}
 
+        store.set_feedback("my", "c2", "dislike")
+        assert report_rows(settings, store, "my", top=1)[0]["candidate_id"] == "c1"
+        assert report_rows(settings, store, "my", include_disliked=True) == rows
+        store.set_feedback("my", "c2", "skip")
+        assert report_rows(settings, store, "my") == rows
+
 
 class FakeOllama:
     def __init__(self, response: str):

@@ -96,6 +96,7 @@ def report_rows(
     *,
     top: int | None = 10,
     min_confidence: str = "low",
+    include_disliked: bool = False,
 ) -> list[dict[str, Any]]:
     profile = settings.agent.channels[channel]
     current_hash = prompt_hash(channel, profile)
@@ -107,7 +108,10 @@ def report_rows(
     )
     threshold = CONFIDENCE_ORDER[min_confidence]
     rows: list[dict[str, Any]] = []
+    feedback = store.latest_feedback_map(channel) if channel == "my" and not include_disliked else {}
     for candidate in candidates:
+        if feedback.get(candidate["candidate_id"], {}).get("label") == "dislike":
+            continue
         evaluation = evaluations.get(candidate["candidate_id"])
         if not evaluation:
             continue

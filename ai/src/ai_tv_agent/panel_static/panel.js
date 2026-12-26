@@ -68,7 +68,7 @@
     $("channelTitle").textContent = channel.title;
     $("channelSubtitle").textContent = channel.subtitle || "";
     $("channelStats").replaceChildren(
-      stat("В подборке", channel.count),
+      stat("Всего карточек", channel.count),
       stat("Средний score", channel.avg_score),
       stat("Нравится", channel.counts.like, "like"),
       stat("Нейтрально", channel.counts.neutral, "neutral"),
@@ -107,6 +107,7 @@
     }
 
     const filters = [
+      ...(channel.key === "my" ? [["recommended", "Рекомендации", channel.items.length - channel.counts.dislike]] : []),
       ["all", "Все", channel.items.length],
       ["like", "👍 Нравится", channel.counts.like],
       ["neutral", "😐 Нейтрально", channel.counts.neutral],
@@ -136,8 +137,9 @@
     const query = state.search.trim().toLocaleLowerCase("ru");
     const items = channel.items.filter((item) => {
       if (state.typeFilter !== "all" && item.media_type !== state.typeFilter) return false;
+      if (state.ratingFilter === "recommended" && item.feedback === "dislike") return false;
       if (state.ratingFilter === "unrated" && ratingKey(item) !== null) return false;
-      if (state.ratingFilter !== "all" && state.ratingFilter !== "unrated" && ratingKey(item) !== state.ratingFilter) return false;
+      if (!["all", "recommended", "unrated"].includes(state.ratingFilter) && ratingKey(item) !== state.ratingFilter) return false;
       if (!query) return true;
       const haystack = [
         item.title, item.original_title, item.description, item.reason,
@@ -349,7 +351,7 @@
     if (!state.data || !state.data.channels.some((channel) => channel.key === key)) return;
     state.channelKey = key;
     state.typeFilter = "all";
-    state.ratingFilter = "all";
+    state.ratingFilter = key === "my" ? "recommended" : "all";
     state.search = "";
     state.sort = "score-desc";
     $("searchInput").value = "";
@@ -377,6 +379,7 @@
       const wanted = decodeURIComponent(location.hash.replace(/^#/, ""));
       state.channelKey = state.data.channels.some((channel) => channel.key === wanted)
         ? wanted : state.data.channels[0].key;
+      state.ratingFilter = state.channelKey === "my" ? "recommended" : "all";
       $("generatedAt").textContent = "Обновлено " + new Date(state.data.generated_at).toLocaleString("ru-RU", {
         day: "numeric", month: "long", hour: "2-digit", minute: "2-digit",
       });
@@ -400,7 +403,7 @@
   });
   $("resetFilters").addEventListener("click", () => {
     state.typeFilter = "all";
-    state.ratingFilter = "all";
+    state.ratingFilter = state.channelKey === "my" ? "recommended" : "all";
     state.search = "";
     $("searchInput").value = "";
     renderFilters(currentChannel());

@@ -75,7 +75,7 @@ def build_panel_payload(
 
     channels: list[dict[str, Any]] = []
     for key, profile in settings.agent.channels.items():
-        rows = report_rows(settings, store, key, top=None)
+        rows = report_rows(settings, store, key, top=None, include_disliked=True)
         enrichments = store.enrichments(key)
         feedback = store.latest_feedback_map(key)
         items: list[dict[str, Any]] = []
