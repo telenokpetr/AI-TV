@@ -214,6 +214,19 @@ def create_app(
     def api_refresh():
         if refresh is None:
             return jsonify({"ok": False, "error": "Обновление ленты не настроено"}), 503
+        if request.headers.get("X-Refresh-Requested-By") != "manual-button":
+            # Old browser tabs from before the auto-refresh removal may still
+            # call this endpoint automatically. Only the new manual button sends
+            # this explicit header, so stale tabs cannot silently add cards.
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "Автодобор отключён. Обновите страницу и нажмите «Подтянуть новые» вручную.",
+                    }
+                ),
+                400,
+            )
         if not refresh_lock.acquire(blocking=False):
             return jsonify({"ok": False, "error": "Обновление уже идёт"}), 409
         try:

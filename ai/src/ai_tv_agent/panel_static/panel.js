@@ -605,7 +605,10 @@
     updateRefreshUI();
     if (state.mode === "review" && currentChannel() && reviewQueue(currentChannel()).length === 0) renderReview();
     try {
-      const response = await fetch("/api/refresh", { method: "POST" });
+      const response = await fetch("/api/refresh", {
+        method: "POST",
+        headers: { "X-Refresh-Requested-By": "manual-button" },
+      });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload.ok) throw new Error(payload.error || "Не удалось подтянуть новые карточки");
       const result = payload.result || {};

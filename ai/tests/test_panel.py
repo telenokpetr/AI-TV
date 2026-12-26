@@ -176,7 +176,11 @@ def test_panel_refresh_endpoint_uses_callback_and_reports_unavailable(tmp_path: 
         return {"total_added": 3, "total_qualified_added": 2, "channels": {}}
 
     client = create_app(settings, path, assets, refresh=refresh).test_client()
-    response = client.post("/api/refresh")
+    automatic = client.post("/api/refresh")
+    assert automatic.status_code == 400
+    assert automatic.get_json()["ok"] is False
+    assert calls == []
+    response = client.post("/api/refresh", headers={"X-Refresh-Requested-By": "manual-button"})
     assert response.status_code == 200
     assert response.get_json() == {
         "ok": True,
