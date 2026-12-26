@@ -63,8 +63,14 @@ def copy_rated_candidates(
     *,
     candidate_ids: Iterable[str] | None = None,
     all_rated: bool = False,
+    remove_from_source: bool = False,
 ) -> dict[str, Any]:
-    """Copy selected rated cards (or all rated cards) with the same labels."""
+    """Copy selected rated cards (or all rated cards) with the same labels.
+
+    With ``remove_from_source=True`` the copied cards are hidden in the source
+    channel (``active=0``), which turns duplication into a reversible move.
+    Rating history remains in SQLite.
+    """
     if source_channel == target_channel:
         raise ValueError("Исходный и целевой каналы должны различаться")
     rated = store.latest_feedback_map(source_channel)
@@ -75,13 +81,22 @@ def copy_rated_candidates(
     else:
         raise ValueError("Укажите --all-rated или хотя бы один --candidate-id")
 
-    counts = {"requested": len(selected), "copied": 0, "missing_source": 0, "no_rating": 0, "already_rated": 0}
+    counts = {"requested": len(selected), "copied": 0, "missing_source": 0, "no_rating": 0, "already_rated": 0, "removed_from_source": 0}
     copied_ids: list[str] = []
+    moved_ids: list[str] = []
     for candidate_id in selected:
         status = copy_candidate_rating(store, source_channel, target_channel, candidate_id)
         counts[status] += 1
         if status == "copied":
             copied_ids.append(candidate_id)
+            moved_ids.append(candidate_id)
+        elif status == "already_rated" and remove_from_source:
+            # Includes cards previously duplicated from this very target.
+            moved_ids.append(candidate_id)
+    if remove_from_source and moved_ids:
+        counts["removed_from_source"] = store.set_candidates_active(
+            source_channel, moved_ids, False
+        )
     return {
         "source_channel": source_channel,
         "target_channel": target_channel,

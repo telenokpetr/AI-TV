@@ -334,13 +334,15 @@ def cmd_copy_ratings(args: argparse.Namespace) -> int:
             args.target_channel,
             candidate_ids=args.candidate_id,
             all_rated=args.all_rated,
+            remove_from_source=args.move,
         )
     print(
         f"Перенос {result['source_channel']} → {result['target_channel']}: "
         f"скопировано {result['copied']} из {result['requested']}, "
         f"уже были оценены в целевом {result['already_rated']}, "
         f"без оценки в источнике {result['no_rating']}, "
-        f"не найдено {result['missing_source']}."
+        f"не найдено {result['missing_source']}, "
+        f"скрыто в исходном канале {result['removed_from_source']}."
     )
     return 0
 
@@ -545,6 +547,11 @@ def build_parser() -> argparse.ArgumentParser:
     copy_selector = copy_ratings.add_mutually_exclusive_group(required=True)
     copy_selector.add_argument("--all-rated", action="store_true")
     copy_selector.add_argument("--candidate-id", action="append")
+    copy_ratings.add_argument(
+        "--move",
+        action="store_true",
+        help="после копирования скрыть перенесённые карточки в исходном канале",
+    )
     copy_ratings.set_defaults(func=cmd_copy_ratings)
 
     report = commands.add_parser("report", help="показать рейтинг кандидатов")

@@ -128,14 +128,14 @@ def qualified_candidates(
     rejected: dict[str, list[str]] = {}
     for candidate in store.list_candidates(channel):
         candidate_id = candidate["candidate_id"]
-        if candidate_id in profile.blocked_candidate_ids:
-            rejected[candidate_id] = ["исключён пользователем из подборки"]
-            continue
         payload = candidate.get("payload") if isinstance(candidate.get("payload"), dict) else {}
         if payload.get("manual_channel_include") is True:
             # Explicit owner action: duplicate a card/rating into this channel
-            # even if automatic profile filters (year, language, etc.) differ.
+            # even if automatic filters (year, language, age, blocked list) differ.
             accepted.append(candidate)
+            continue
+        if candidate_id in profile.blocked_candidate_ids:
+            rejected[candidate_id] = ["исключён пользователем из подборки"]
             continue
         reasons = qualification_reasons(
             candidate, profile, enrichments.get(candidate_id)

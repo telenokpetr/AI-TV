@@ -90,3 +90,41 @@ def test_copy_is_idempotent_preserves_target_rating_and_handles_missing_or_unrat
         assert store.latest_feedback_map("my")["c1"]["label"] == "dislike"
         result = copy_rated_candidates(store, "kids", "my", candidate_ids=["c2", "missing"])
         assert result["no_rating"] == 1 and result["missing_source"] == 1
+
+
+def test_move_hides_cards_in_source_but_keeps_history_and_existing_target_rating() -> None:
+    with Store(":memory:") as store:
+        store.upsert_candidates(
+            "kids",
+            [{"id": "cartoon1", "title": "Мультфильм 1", "kind": "youtube"}, {"id": "cartoon2", "title": "Мультфильм 2", "kind": "youtube"}],
+            origin="youtube",
+        )
+        store.set_feedback("kids", "cartoon1", "like")
+        store.set_feedback("kids", "cartoon2", "dislike")
+        # First duplicate one normally (like the earlier Kids -> My request).
+        copy_rated_candidates(store, "kids", "my", candidate_ids=["cartoon1"])
+        result = copy_rated_candidates(
+            store, "kids", "my", candidate_ids=["cartoon1", "cartoon2"], remove_from_source=True
+        )
+        assert result["copied"] == 1 and result["already_rated"] == 1
+        assert result["removed_from_source"] == 2
+        assert store.list_candidates("kids") == []
+        inactive = {item["candidate_id"]: item for item in store.list_candidates("kids", active_only=False)}
+        assert set(inactive) == {"cartoon1", "cartoon2"}
+        assert all(item["active"] is False for item in inactive.values())
+        # Rating history survives in the inactive source rows, target labels are intact.
+        assert {key: value["label"] for key, value in store.latest_feedback_map("kids").items()} == {"cartoon1": "like", "cartoon2": "dislike"}
+        assert {key: value["label"] for key, value in store.latest_feedback_map("my").items()} == {"cartoon1": "like", "cartoon2": "dislike"}
+
+
+def test_manual_copy_overrides_old_kids_blocked_list() -> None:
+    profile = load_agent_config().channels["kids"]
+    blocked_id = profile.blocked_candidate_ids[0]
+    with Store(":memory:") as store:
+        store.upsert_candidates("my", [{"id": blocked_id, "title": "Ранее заблокированный мультфильм", "kind": "movie"}])
+        store.set_feedback("my", blocked_id, "like")
+        result = copy_rated_candidates(store, "my", "kids", candidate_ids=[blocked_id])
+        assert result["copied"] == 1
+        qualified, rejected = qualified_candidates(store, "kids", profile, {})
+        assert [item["candidate_id"] for item in qualified] == [blocked_id]
+        assert rejected == {}

@@ -270,6 +270,20 @@ class Store:
         ).fetchone()
         return self._candidate_dict(row) if row else None
 
+    def set_candidates_active(
+        self, channel: str, candidate_ids: list[str], active: bool
+    ) -> int:
+        """Show/hide cards without deleting candidates, ratings or history."""
+        changed = 0
+        with self._conn:
+            for candidate_id in dict.fromkeys(candidate_ids):
+                cursor = self._conn.execute(
+                    "UPDATE candidates SET active=? WHERE channel=? AND candidate_id=?",
+                    (1 if active else 0, channel, candidate_id),
+                )
+                changed += int(cursor.rowcount)
+        return changed
+
     def channels_for_candidate(self, candidate_id: str) -> list[str]:
         return [
             row["channel"]
