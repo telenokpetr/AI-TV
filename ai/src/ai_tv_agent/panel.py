@@ -30,6 +30,7 @@ YOUTUBE_GROUP_LABELS = {
     "similar": "Похожие ролики",
     "gaming_show": "Игровые шоу",
     "kids_vlog": "Детские блоги",
+    "relax_beauty_health": "Красота и здоровье",
 }
 FEEDBACK_LABELS = {"like": "Нравится", "skip": "Нейтрально", "dislike": "Не нравится"}
 OFFICIAL_LABEL = {"like": "like", "neutral": "skip", "dislike": "dislike", "skip": "skip"}

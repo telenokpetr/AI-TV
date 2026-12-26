@@ -39,6 +39,14 @@ def test_rejection_filters_duration_language_and_unsafe_words() -> None:
     assert rejection_reason(result("horr123456", "Страшный хоррор для детей")) is not None
 
 
+def test_relax_beauty_health_group_bypasses_children_blocklist() -> None:
+    gynecology = result("med12345678", "Эрозия, ВПЧ и безопасный секс: гинеколог отвечает")
+    assert rejection_reason(gynecology) is not None
+    assert rejection_reason(gynecology, group="relax_beauty_health") is None
+    candidate = candidate_from_result(gynecology, "relax_beauty_health")
+    assert candidate["kind"] == "youtube" and candidate["youtube_group"] == "relax_beauty_health"
+
+
 def test_import_youtube_candidates_inserts_metadata_only_and_skips_existing() -> None:
     with Store(":memory:") as store:
         first = import_youtube_candidates(store, "kids", [result("vid00000001"), result("vid00000002")], group="gaming_show")

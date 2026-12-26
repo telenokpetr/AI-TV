@@ -10,6 +10,7 @@ from .store import Store
 YOUTUBE_GROUPS = {
     "gaming_show": ("gaming", "Игровые шоу"),
     "kids_vlog": ("youtube", "Детские блоги"),
+    "relax_beauty_health": ("youtube", "Красота и здоровье"),
 }
 
 # The pool comes from child-focused searches, but search results still need
@@ -27,7 +28,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def rejection_reason(result: dict[str, Any], *, min_duration: int = 120, min_views: int = 10000) -> str | None:
+def rejection_reason(result: dict[str, Any], *, min_duration: int = 120, min_views: int = 10000, group: str | None = None) -> str | None:
     if not result.get("video_id") or not str(result.get("title") or "").strip():
         return "нет id или названия"
     duration = result.get("duration")
@@ -38,7 +39,10 @@ def rejection_reason(result: dict[str, Any], *, min_duration: int = 120, min_vie
         return "слишком мало просмотров"
     title = str(result.get("title") or "")
     channel = str(result.get("channel") or "")
-    if UNSAFE.search(title + " " + channel):
+    # The conservative children's blocklist contains medical words such as
+    # "секс" or "кровь" in legitimate adult gynecology titles. Relax picks are
+    # curated manually, so only duration/views/language are enforced there.
+    if group != "relax_beauty_health" and UNSAFE.search(title + " " + channel):
         return "стоп-слово в названии/канале"
     if not re.search(r"[А-Яа-яЁё]", title):
         return "нет русскоязычного названия"
@@ -107,7 +111,7 @@ def import_youtube_candidates(
         if not video_id or candidate_id in existing:
             skipped += 1
             continue
-        reason = rejection_reason(result)
+        reason = rejection_reason(result, group=group)
         if reason:
             skipped += 1
             continue

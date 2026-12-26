@@ -98,7 +98,7 @@ def main() -> int:
         cid = event["video_id"]
         if cid not in unique:
             unique[cid] = {
-                **{k: event[k] for k in ("video_id", "title", "channel", "channel_aliases", "url", "duration_text", "duration_seconds", "progress_percent", "is_short")},
+                **{k: event[k] for k in ("video_id", "title", "channel", "channel_aliases", "url", "duration_text", "duration_seconds", "views_text", "progress_percent", "is_short")},
                 "watch_count": 0,
                 "first_event_index": event["event_index"],
                 "latest_date_label": event["watched_date_label"],
