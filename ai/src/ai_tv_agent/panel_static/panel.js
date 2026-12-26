@@ -16,7 +16,6 @@
     sort: "score-desc",
     pending: new Set(),
     refreshing: false,
-    autoRefreshAttempted: new Set(),
   };
   let currentReviewAction = null;
 
@@ -483,16 +482,6 @@
     }
   }
 
-  function maybeAutoRefresh(channel) {
-    if (state.mode !== "review" || state.refreshing || state.autoRefreshAttempted.has(channel.key)) return;
-    state.autoRefreshAttempted.add(channel.key);
-    window.setTimeout(() => {
-      const current = currentChannel();
-      if (state.mode !== "review" || state.refreshing || !current || current.key !== channel.key) return;
-      if (reviewQueue(current).length === 0) pullNewCards({ auto: true });
-    }, 400);
-  }
-
   function renderReview() {
     const channel = currentChannel();
     if (!channel) return;
@@ -515,9 +504,8 @@
       currentReviewAction = null;
       $("reviewEmptyText").textContent = state.refreshing
         ? "Ищу новые карточки по всем каналам…"
-        : "Новые карточки этого канала закончились.";
+        : "Очередь разобрана. Новые карточки появятся только по кнопке «Подтянуть новые».";
       updateRefreshUI();
-      maybeAutoRefresh(channel);
       return;
     }
 
@@ -611,7 +599,7 @@
     return "Новых карточек не найдено";
   }
 
-  async function pullNewCards({ auto = false } = {}) {
+  async function pullNewCards() {
     if (state.refreshing) return;
     state.refreshing = true;
     updateRefreshUI();
@@ -626,9 +614,6 @@
         state.channelKey = state.data.channels[0].key;
       }
       markPanelUpdated();
-      for (const [key, item] of Object.entries(result.channels || {})) {
-        if ((item.qualified_added || 0) > 0) state.autoRefreshAttempted.delete(key);
-      }
       state.refreshing = false;
       renderAll();
       showToast(refreshSummary(result));
@@ -660,8 +645,8 @@
 
   $("reviewModeBtn").addEventListener("click", () => setMode("review"));
   $("catalogModeBtn").addEventListener("click", () => setMode("catalog"));
-  $("refreshBtn").addEventListener("click", () => pullNewCards({ auto: false }));
-  $("reviewEmptyRefresh").addEventListener("click", () => pullNewCards({ auto: false }));
+  $("refreshBtn").addEventListener("click", () => pullNewCards());
+  $("reviewEmptyRefresh").addEventListener("click", () => pullNewCards());
 
   $("searchInput").addEventListener("input", (event) => {
     state.search = event.target.value;
