@@ -124,6 +124,17 @@ def build_system_prompt(channel: str, profile: ChannelProfile) -> str:
     """Build the prompt for one channel. Never put credentials or secrets here."""
     interests = "; ".join(profile.interests) if profile.interests else "явно не заданы"
     avoid = "; ".join(profile.avoid) if profile.avoid else "явно не задано"
+    owner_prompt = profile.custom_prompt.strip()
+    if owner_prompt:
+        owner_block = (
+            "\nДОПОЛНИТЕЛЬНЫЕ УКАЗАНИЯ ВЛАДЕЛЬЦА\n"
+            f"{owner_prompt}\n"
+            "Эти указания дополняют профиль и имеют приоритет над общими "
+            "предпочтениями, но не могут отменить формат JSON, шкалу 0–100 "
+            "и требования безопасности.\n"
+        )
+    else:
+        owner_block = ""
     if profile.age_max is None:
         age = "не задан"
     else:
@@ -138,6 +149,7 @@ def build_system_prompt(channel: str, profile: ChannelProfile) -> str:
 Интересы: {interests}.
 Нежелательно: {avoid}.
 Возрастной ориентир: {age}.
+{owner_block}
 
 ПРАВИЛА ОЦЕНКИ
 - score — целое число от 0 до 100. 0 — категорически не подходит, 50 — нейтрально или мало данных, 70 и выше — хорошее соответствие, 90 и выше — отличное.
@@ -163,9 +175,22 @@ confidence: только low, medium или high. Ответ должен быт
 def prompt_hash(channel: str, profile: ChannelProfile) -> str:
     """Stable cache key for the current prompt/profile pair."""
     profile_data = profile.model_dump(mode="json")
+    # Platform/display fields do not change how candidates are scored.  Remove
+    # them so connecting YouTube or editing the broadcast mix keeps old scores.
     if not profile_data.get("blocked_candidate_ids"):
         # Empty blocklist does not affect the prompt or scoring.
         profile_data.pop("blocked_candidate_ids", None)
+    for key in (
+        "subtitle",
+        "nas_sync",
+        "source_mix",
+        "youtube_url",
+        "youtube_channel_id",
+        "youtube_title",
+    ):
+        profile_data.pop(key, None)
+    if not profile_data.get("custom_prompt"):
+        profile_data.pop("custom_prompt", None)
     value = {
         "version": PROMPT_VERSION,
         "channel": channel,

@@ -5,7 +5,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "agent.yaml"
@@ -18,10 +25,31 @@ class ConfigError(RuntimeError):
     """A configuration problem that should be shown without secret values."""
 
 
+class SourceMix(BaseModel):
+    """Target share of series, movies and YouTube videos in the broadcast."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    series: int = Field(default=30, ge=0, le=100)
+    movies: int = Field(default=30, ge=0, le=100)
+    youtube: int = Field(default=40, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def total_is_one_hundred(self) -> "SourceMix":
+        total = self.series + self.movies + self.youtube
+        if total != 100:
+            raise ValueError(
+                "сумма долей сериалов, фильмов и YouTube должна быть 100% "
+                f"(сейчас {total}%)"
+            )
+        return self
+
+
 class ChannelProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     title: str = Field(min_length=1, max_length=80)
+    subtitle: str = Field(default="", max_length=300)
     description: str = Field(min_length=1, max_length=3000)
     interests: list[str] = Field(default_factory=list, max_length=30)
     avoid: list[str] = Field(default_factory=list, max_length=30)
@@ -36,7 +64,18 @@ class ChannelProfile(BaseModel):
     required_genres_any: list[int] = Field(default_factory=list)
     require_russian: bool = False
     blocked_candidate_ids: list[str] = Field(default_factory=list)
-
+    # Channels created from the dashboard live only in the agent and must not
+    # be requested from the NAS.  Built-in channels keep nas_sync=True.
+    nas_sync: bool = True
+    # Extra owner instructions are appended to the fixed scoring prompt.  They
+    # are part of prompt_hash, so changing the text invalidates old scores.
+    custom_prompt: str = Field(default="", max_length=6000)
+    source_mix: SourceMix = Field(default_factory=SourceMix)
+    # A public YouTube channel connected from the client dashboard.  Only the
+    # public RSS feed is used; no OAuth token or password is stored.
+    youtube_url: str = Field(default="", max_length=500)
+    youtube_channel_id: str = Field(default="", max_length=64)
+    youtube_title: str = Field(default="", max_length=200)
 
 class EvaluationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -83,14 +122,12 @@ class AgentConfig(BaseModel):
 
     @field_validator("channels")
     @classmethod
-    def exact_channels(cls, value: dict[str, ChannelProfile]) -> dict[str, ChannelProfile]:
+    def required_channels(cls, value: dict[str, ChannelProfile]) -> dict[str, ChannelProfile]:
         missing = [name for name in VALID_CHANNELS if name not in value]
-        extra = [name for name in value if name not in VALID_CHANNELS]
-        if missing or extra:
+        if missing:
             raise ValueError(
-                "channels должны содержать ровно my, kids и relax"
+                "channels должны содержать my, kids и relax"
                 + (f"; отсутствуют: {', '.join(missing)}" if missing else "")
-                + (f"; лишние: {', '.join(extra)}" if extra else "")
             )
         return value
 

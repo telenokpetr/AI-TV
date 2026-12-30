@@ -6,9 +6,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .config import ChannelProfile
 from .models import FEEDBACK_LABELS, EvaluationItem
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -79,6 +80,13 @@ CREATE TABLE IF NOT EXISTS enrichment (
     fetched_at TEXT NOT NULL,
     PRIMARY KEY (channel, candidate_id, provider),
     FOREIGN KEY (channel, candidate_id) REFERENCES candidates(channel, candidate_id)
+);
+
+CREATE TABLE IF NOT EXISTS channel_profiles (
+    channel TEXT PRIMARY KEY,
+    profile_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 """
 
@@ -527,6 +535,56 @@ class Store:
         return {
             row["candidate_id"]: json.loads(row["payload_json"]) for row in rows
         }
+
+    def save_channel_profile(
+        self,
+        channel: str,
+        profile: ChannelProfile | dict[str, Any],
+        *,
+        created_at: str | None = None,
+    ) -> None:
+        """Persist a full channel profile (dashboard override or custom channel)."""
+        key = str(channel or "").strip()
+        if not key or "/" in key or len(key) > 100:
+            raise ValueError("Некорректный ключ канала")
+        document = (
+            profile.model_dump(mode="json")
+            if isinstance(profile, ChannelProfile)
+            else ChannelProfile.model_validate(profile).model_dump(mode="json")
+        )
+        stamp = created_at or utc_now()
+        payload = json.dumps(document, ensure_ascii=False, sort_keys=True)
+        with self._conn:
+            self._conn.execute(
+                """INSERT INTO channel_profiles
+                (channel, profile_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(channel) DO UPDATE SET
+                    profile_json=excluded.profile_json,
+                    updated_at=excluded.updated_at""",
+                (key, payload, stamp, stamp),
+            )
+
+    def get_channel_profile(self, channel: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM channel_profiles WHERE channel=?", (channel,)
+        ).fetchone()
+        if not row:
+            return None
+        data = dict(row)
+        data["profile"] = json.loads(data.pop("profile_json"))
+        return data
+
+    def list_channel_profiles(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM channel_profiles ORDER BY created_at, channel"
+        )
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            data = dict(row)
+            data["profile"] = json.loads(data.pop("profile_json"))
+            result.append(data)
+        return result
 
     def start_run(
         self,

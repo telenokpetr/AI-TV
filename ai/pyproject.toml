@@ -25,7 +25,13 @@ ai-tv-agent = "ai_tv_agent.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ai_tv_agent = ["panel_templates/*.html", "panel_static/*.css", "panel_static/*.js"]
+ai_tv_agent = [
+    "panel_templates/*.html",
+    "panel_static/*.css",
+    "panel_static/*.js",
+    "panel_static/channels/*.svg",
+    "panel_static/channels/*.png",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

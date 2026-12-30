@@ -84,7 +84,7 @@ def test_refresh_pulls_fresh_batches_for_every_channel_and_repeats() -> None:
     fake = FakeSeerr()
     with Store(":memory:") as store:
         first = refresh_new_candidates(
-            settings, store, fake, pages=1, limit=None, enrich=False
+            settings, store, fake, channels=["my", "kids", "relax"], pages=1, limit=None, enrich=False
         )
         assert first["total_added"] == 6
         assert first["ai_evaluation_performed"] is False
@@ -106,7 +106,7 @@ def test_refresh_pulls_fresh_batches_for_every_channel_and_repeats() -> None:
         assert {"movie", "series"} <= {kind for kind, _params in fake.calls}
 
         second = refresh_new_candidates(
-            settings, store, fake, pages=1, limit=None, enrich=False
+            settings, store, fake, channels=["my", "kids", "relax"], pages=1, limit=None, enrich=False
         )
         assert second["total_added"] == 6, "already stored cards must be skipped and fresh pages consumed"
         for channel in ("my", "kids", "relax"):

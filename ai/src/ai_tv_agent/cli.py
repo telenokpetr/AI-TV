@@ -5,18 +5,18 @@ import sys
 import webbrowser
 from dataclasses import replace
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 from .config import (
     DEFAULT_CONFIG_PATH,
     DEFAULT_DB_PATH,
     DEFAULT_ENV_PATH,
-    VALID_CHANNELS,
     ConfigError,
     Settings,
     load_settings,
 )
 from .channel_copy import copy_rated_candidates
+from .channels import with_stored_channels
 from .filters import qualified_candidates
 from .feed import refresh_new_candidates
 from .kinopoisk import KinopoiskClient, KinopoiskError, enrich_channel
@@ -30,6 +30,7 @@ from .panel_assets import ensure_panel_assets
 from .prompts import prompt_hash
 from .seerr import SeerrClient, SeerrError, harvest_channel
 from .store import Store, StoreError
+from .youtube_channel import connect_youtube_channel, sync_connected_youtube
 
 
 def _positive_int(text: str) -> int:
@@ -78,6 +79,8 @@ def _ollama(settings: Settings) -> OllamaClient:
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     settings = _load(args)
+    with Store(args.db) as store:
+        settings = with_stored_channels(settings, store)
     runtime = settings.runtime
     print(f"Конфигурация: {settings.config_path}")
     print(f"Профили: {', '.join(settings.agent.channels)}")
@@ -85,6 +88,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print(f"Ollama: {runtime.ollama_url}; модель: {runtime.ollama_model}")
     print("Секреты: загружены (значения не выводятся)")
 
+    nas_channels = [
+        key for key, profile in settings.agent.channels.items() if profile.nas_sync
+    ]
+    local_channels = [
+        key for key, profile in settings.agent.channels.items() if not profile.nas_sync
+    ]
     with _nas(settings) as nas:
         health = nas.health()
         remote = nas.list_channels()
@@ -93,12 +102,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             for item in remote
             if isinstance(item, dict) and item.get("key")
         }
-        missing = [key for key in settings.agent.channels if key not in available]
+        missing = [key for key in nas_channels if key not in available]
         if missing:
             raise NasError("NAS не вернул каналы: " + ", ".join(missing))
         counts = {
             channel: len(nas.get_curation(channel)["items"])
-            for channel in settings.agent.channels
+            for channel in nas_channels
         }
     with _ollama(settings) as ollama:
         if not ollama.has_model(runtime.ollama_model):
@@ -110,6 +119,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"NAS: OK (/health: {health.get('status', 'ok')}); каталог: "
         + ", ".join(f"{channel}={count}" for channel, count in counts.items())
     )
+    if local_channels:
+        print("Локальные каналы (без NAS): " + ", ".join(local_channels))
     print("Ollama: OK")
     return 0
 
@@ -117,7 +128,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 def cmd_sync_catalog(args: argparse.Namespace) -> int:
     settings = _load(args)
     with _nas(settings) as nas, Store(args.db) as store:
-        result = sync_catalog(settings, nas, store)
+        effective = with_stored_channels(settings, store)
+        result = sync_catalog(effective, nas, store)
     print("Каталог синхронизирован:")
     for channel, counts in result["channels"].items():
         print(
@@ -140,17 +152,21 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         )
     channels = [args.channel] if args.channel else list(settings.agent.channels)
     with Store(args.db) as store:
-        with _ollama(settings) as ollama:
-            if not ollama.has_model(settings.runtime.ollama_model):
+        effective = with_stored_channels(settings, store)
+        if args.channel and args.channel not in effective.agent.channels:
+            raise ValueError(f"Неизвестный канал: {args.channel}")
+        channels = [args.channel] if args.channel else list(effective.agent.channels)
+        with _ollama(effective) as ollama:
+            if not ollama.has_model(effective.runtime.ollama_model):
                 raise OllamaError(
-                    f"Модель {settings.runtime.ollama_model} не найдена в Ollama"
+                    f"Модель {effective.runtime.ollama_model} не найдена в Ollama"
                 )
 
             def progress(message: str) -> None:
                 print(message, flush=True)
 
             result = evaluate(
-                settings,
+                effective,
                 ollama,
                 store,
                 channels=channels,
@@ -174,13 +190,16 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
 def cmd_report(args: argparse.Namespace) -> int:
     settings = _load(args)
-    channels = [args.channel] if args.channel else list(settings.agent.channels)
     with Store(args.db) as store:
+        effective = with_stored_channels(settings, store)
+        channels = [args.channel] if args.channel else list(effective.agent.channels)
+        if args.channel and args.channel not in effective.agent.channels:
+            raise ValueError(f"Неизвестный канал: {args.channel}")
         for channel in channels:
-            profile = settings.agent.channels[channel]
+            profile = effective.agent.channels[channel]
             current_hash = prompt_hash(channel, profile)
             evaluations = store.latest_successes(
-                channel, settings.runtime.ollama_model, current_hash
+                channel, effective.runtime.ollama_model, current_hash
             )
             enrichments = store.enrichments(channel)
             qualified, _rejected = qualified_candidates(
@@ -188,7 +207,7 @@ def cmd_report(args: argparse.Namespace) -> int:
             )
             total = len(qualified)
             rows = report_rows(
-                settings,
+                effective,
                 store,
                 channel,
                 top=args.top,
@@ -227,9 +246,12 @@ def cmd_report(args: argparse.Namespace) -> int:
 def cmd_enrich(args: argparse.Namespace) -> int:
     settings = _load(args)
     with Store(args.db) as store:
-        with KinopoiskClient(settings.runtime.kinopoisk_token) as kinopoisk:
+        effective = with_stored_channels(settings, store)
+        if args.channel not in effective.agent.channels:
+            raise ValueError(f"Неизвестный канал: {args.channel}")
+        with KinopoiskClient(effective.runtime.kinopoisk_token) as kinopoisk:
             result = enrich_channel(
-                settings,
+                effective,
                 store,
                 kinopoisk,
                 args.channel,
@@ -250,11 +272,14 @@ def cmd_enrich(args: argparse.Namespace) -> int:
 def cmd_harvest(args: argparse.Namespace) -> int:
     settings = _load(args)
     with Store(args.db) as store:
+        effective = with_stored_channels(settings, store)
+        if args.channel not in effective.agent.channels:
+            raise ValueError(f"Неизвестный канал: {args.channel}")
         with SeerrClient(
-            settings.runtime.seerr_url, settings.runtime.seerr_api_key
+            effective.runtime.seerr_url, effective.runtime.seerr_api_key
         ) as seerr:
             result = harvest_channel(
-                settings,
+                effective,
                 store,
                 seerr,
                 args.channel,
@@ -273,13 +298,16 @@ def cmd_harvest(args: argparse.Namespace) -> int:
 
 def cmd_refresh(args: argparse.Namespace) -> int:
     settings = _load(args)
-    channels = [args.channel] if args.channel else None
     with Store(args.db) as store:
+        effective = with_stored_channels(settings, store)
+        channels = [args.channel] if args.channel else None
+        if args.channel and args.channel not in effective.agent.channels:
+            raise ValueError(f"Неизвестный канал: {args.channel}")
         with SeerrClient(
-            settings.runtime.seerr_url, settings.runtime.seerr_api_key
+            effective.runtime.seerr_url, effective.runtime.seerr_api_key
         ) as seerr:
             result = refresh_new_candidates(
-                settings,
+                effective,
                 store,
                 seerr,
                 channels=channels,
@@ -288,7 +316,7 @@ def cmd_refresh(args: argparse.Namespace) -> int:
                 progress=print,
             )
         ensure_panel_assets(
-            settings, store, Path(args.db).resolve().parent / "panel-assets", progress=print
+            effective, store, Path(args.db).resolve().parent / "panel-assets", progress=print
         )
     for channel, item in result["channels"].items():
         print(
@@ -436,30 +464,93 @@ def cmd_show(args: argparse.Namespace) -> int:
 
 
 def cmd_panel(args: argparse.Namespace) -> int:
-    settings = _load(args)
+    base_settings = _load(args)
     db_path = Path(args.db).resolve()
     assets_dir = db_path.parent / "panel-assets"
-    with Store(args.db) as store:
+    with Store(db_path) as store:
+        initial_settings = with_stored_channels(base_settings, store)
         ensure_panel_assets(
-            settings, store, assets_dir, force=args.refresh_assets, progress=print
+            initial_settings, store, assets_dir, force=args.refresh_assets, progress=print
         )
 
     def refresh_feed() -> dict[str, object]:
-        with Store(args.db) as current, SeerrClient(
-            settings.runtime.seerr_url, settings.runtime.seerr_api_key
-        ) as seerr:
-            result = refresh_new_candidates(
-                settings,
-                current,
-                seerr,
-                pages=args.refresh_pages,
-                limit=args.new_per_channel,
-                progress=print,
-            )
-            ensure_panel_assets(settings, current, assets_dir, progress=print)
+        with Store(db_path) as current:
+            effective = with_stored_channels(base_settings, current)
+            youtube_results: dict[str, object] = {}
+            for channel, profile in list(effective.agent.channels.items()):
+                if not profile.youtube_url:
+                    continue
+                try:
+                    outcome = sync_connected_youtube(current, channel, profile)
+                except Exception as error:  # a YouTube outage must not stop Seerr
+                    youtube_results[channel] = {"error": str(error)[:300]}
+                    continue
+                if outcome["profile"] != profile:
+                    current.save_channel_profile(channel, outcome["profile"])
+                youtube_results[channel] = outcome["videos"]
+            effective = with_stored_channels(base_settings, current)
+            with SeerrClient(
+                effective.runtime.seerr_url, effective.runtime.seerr_api_key
+            ) as seerr:
+                result = refresh_new_candidates(
+                    effective,
+                    current,
+                    seerr,
+                    pages=args.refresh_pages,
+                    limit=args.new_per_channel,
+                    progress=print,
+                )
+            ensure_panel_assets(effective, current, assets_dir, progress=print)
+            result["youtube_sync"] = youtube_results
             return result
 
-    app = create_app(settings, db_path, assets_dir, refresh=refresh_feed)
+    def evaluate_channel(
+        channel: str, force: bool, progress: Callable[[str], None]
+    ) -> dict[str, object]:
+        with Store(db_path) as current:
+            effective = with_stored_channels(base_settings, current)
+            if channel not in effective.agent.channels:
+                raise ValueError(f"Неизвестный канал: {channel}")
+            with _ollama(effective) as ollama:
+                if not ollama.has_model(effective.runtime.ollama_model):
+                    raise OllamaError(
+                        f"Модель {effective.runtime.ollama_model} не найдена в Ollama"
+                    )
+                return evaluate(
+                    effective,
+                    ollama,
+                    current,
+                    channels=[channel],
+                    force=force,
+                    progress=progress,
+                )
+
+    def connect_youtube(channel: str, url: str) -> dict[str, object]:
+        with Store(db_path) as current:
+            effective = with_stored_channels(base_settings, current)
+            profile = effective.agent.channels.get(channel)
+            if profile is None:
+                raise ValueError("Канал не найден")
+            outcome = connect_youtube_channel(
+                current, channel, profile, url, max_videos=25
+            )
+            ensure_panel_assets(effective, current, assets_dir, progress=print)
+            return {
+                "profile": outcome["profile"],
+                "channel_id": outcome["channel_id"],
+                "channel_title": outcome["channel_title"],
+                "url": outcome["url"],
+                "videos": outcome["videos"],
+            }
+
+    app = create_app(
+        base_settings,
+        db_path,
+        assets_dir,
+        refresh=refresh_feed,
+        evaluate_channel=evaluate_channel,
+        youtube_connector=connect_youtube,
+    )
     visible_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
     url = f"http://{visible_host}:{args.port}"
     print(f"Панель доступна: {url}", flush=True)
@@ -494,7 +585,7 @@ def build_parser() -> argparse.ArgumentParser:
     evaluation = commands.add_parser(
         "evaluate", help="оценить кандидатов локальной моделью qwen3:8b"
     )
-    evaluation.add_argument("--channel", choices=VALID_CHANNELS)
+    evaluation.add_argument("--channel", help="ключ канала (my, kids, relax, vitya или созданный в дашборде)")
     evaluation.add_argument("--limit", type=_positive_int)
     evaluation.add_argument("--batch-size", type=_batch_size)
     evaluation.add_argument("--force", action="store_true")
@@ -503,7 +594,7 @@ def build_parser() -> argparse.ArgumentParser:
     enrich = commands.add_parser(
         "enrich", help="получить страны и годы кандидатов из КиноПоиска"
     )
-    enrich.add_argument("--channel", choices=VALID_CHANNELS, default="relax")
+    enrich.add_argument("--channel", default="relax")
     enrich.add_argument("--limit", type=_positive_int)
     enrich.add_argument("--force", action="store_true")
     enrich.add_argument(
@@ -516,7 +607,7 @@ def build_parser() -> argparse.ArgumentParser:
     harvest = commands.add_parser(
         "harvest", help="добавить новых кандидатов из TMDB/Seerr"
     )
-    harvest.add_argument("--channel", choices=VALID_CHANNELS, required=True)
+    harvest.add_argument("--channel", required=True)
     harvest.add_argument("--pages", type=_positive_int, default=1)
     harvest.add_argument("--limit", type=_positive_int)
     harvest.set_defaults(func=cmd_harvest)
@@ -525,7 +616,7 @@ def build_parser() -> argparse.ArgumentParser:
         "refresh",
         help="подтянуть новые карточки по всем каналам и подготовить их к разбору",
     )
-    refresh.add_argument("--channel", choices=VALID_CHANNELS)
+    refresh.add_argument("--channel")
     refresh.add_argument("--pages", type=_positive_int, default=12)
     refresh.add_argument("--limit", type=_positive_int, default=8)
     refresh.set_defaults(func=cmd_refresh)
@@ -534,7 +625,7 @@ def build_parser() -> argparse.ArgumentParser:
         "localize",
         help="заполнить русские названия, жанры, страны и описания карточек TMDB",
     )
-    localize.add_argument("--channel", choices=VALID_CHANNELS)
+    localize.add_argument("--channel")
     localize.add_argument("--force", action="store_true")
     localize.set_defaults(func=cmd_localize)
 
@@ -542,8 +633,8 @@ def build_parser() -> argparse.ArgumentParser:
         "copy-ratings",
         help="продублировать карточки с вашими оценками в другой канал",
     )
-    copy_ratings.add_argument("--from-channel", dest="source_channel", choices=VALID_CHANNELS, required=True)
-    copy_ratings.add_argument("--to-channel", dest="target_channel", choices=VALID_CHANNELS, required=True)
+    copy_ratings.add_argument("--from-channel", dest="source_channel", required=True)
+    copy_ratings.add_argument("--to-channel", dest="target_channel", required=True)
     copy_selector = copy_ratings.add_mutually_exclusive_group(required=True)
     copy_selector.add_argument("--all-rated", action="store_true")
     copy_selector.add_argument("--candidate-id", action="append")
@@ -555,7 +646,7 @@ def build_parser() -> argparse.ArgumentParser:
     copy_ratings.set_defaults(func=cmd_copy_ratings)
 
     report = commands.add_parser("report", help="показать рейтинг кандидатов")
-    report.add_argument("--channel", choices=VALID_CHANNELS)
+    report.add_argument("--channel")
     report.add_argument("--top", type=_positive_int, default=10)
     report.add_argument(
         "--min-confidence",
@@ -567,13 +658,13 @@ def build_parser() -> argparse.ArgumentParser:
     feedback = commands.add_parser("feedback", help="сохранить вашу оценку кандидата")
     feedback.add_argument("candidate_id")
     feedback.add_argument("label", choices=FEEDBACK_LABELS)
-    feedback.add_argument("--channel", choices=VALID_CHANNELS)
+    feedback.add_argument("--channel")
     feedback.add_argument("--note", default="")
     feedback.set_defaults(func=cmd_feedback)
 
     show = commands.add_parser("show", help="показать карточку кандидата")
     show.add_argument("candidate_id")
-    show.add_argument("--channel", choices=VALID_CHANNELS)
+    show.add_argument("--channel")
     show.set_defaults(func=cmd_show)
 
     panel = commands.add_parser(

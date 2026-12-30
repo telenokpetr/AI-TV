@@ -27,9 +27,11 @@ For optional torrent imports, create `secrets/qbittorrent.json` containing `user
 
 A Netscape-format RuTracker session export can be placed at `data/rutracker-cookies.txt`. Refreshing the listings also verifies the account session and displays its status. Public Atom feeds provide the new-topic listings.
 
-### Planned AI agent
+### AI agent and channel dashboard
 
-We plan to train and integrate a lightweight AI agent that searches for content according to viewer preferences and assembles broadcast schedules from suitable media. Planned capabilities include preference profiles, ranking candidate videos and series, balancing genres and episode order, and learning from user feedback. The current scheduler uses explicit rules and metadata.
+The local AI agent in [`ai/`](ai/README.md) adds preference profiles, AI scoring and owner feedback in SQLite. The web dashboard has a survey mode for each channel, configurable broadcast shares (default **30% series / 30% movies / 40% YouTube**), a custom prompt with background re-evaluation and public YouTube channel import via URL or `@handle`. A starter channel **«витялохматаяжопа»** (`vitya`) with its own logo is included. The NAS scheduler itself still uses explicit rules and metadata.
+
+See the Russian guide: [Каналы, анкета, промпт и YouTube](docs/channel-dashboard-ru.md).
 
 ## Русский
 
@@ -45,9 +47,11 @@ AI-TV объединяет панель FastAPI, загрузки через yt-
 
 Клиентские ссылки имеют вид `/iptv/playlist.m3u?username=…&password=…`; ссылка администратора содержит его собственные данные. Пароли клиентов хранятся в локальной базе для повторного копирования ссылок, пароль администратора — только в виде salted scrypt hash. Не публикуйте базу и персональные ссылки. HTTP access log контроллера и TOS-прокси выключен, чтобы URL с паролями не попадали в журнал. Старые `/streams/*` и `/tvheadend/channels.m3u` доступны только служебным адресам: loopback и Docker-подсети `172.16.0.0/12`; при другой конфигурации задайте `IPTV_INTERNAL_STREAM_NETWORKS` (JSON-массив CIDR). Телевизоры должны использовать ссылки из панели.
 
-### Планируемый ИИ-агент
+### ИИ-агент и дашборд каналов
 
-Планируем обучить и подключить простого ИИ-агента для поиска контента по предпочтениям зрителя и сборки эфира из подходящих материалов. В планах — профили предпочтений, оценка и ранжирование роликов и сериалов, баланс жанров, сохранение порядка эпизодов и обучение на обратной связи пользователя. Сейчас расписание формируется по явным правилам и метаданным.
+Локальный ИИ-агент в [`ai/`](ai/README.md) добавляет профили предпочтений, оценку контента и обратную связь владельца в SQLite. В веб-дашборде есть анкета для каждого канала, настраиваемые доли контента (по умолчанию **30% сериалы / 30% фильмы / 40% YouTube**), свой промпт с фоновой переоценкой и подключение публичного YouTube-канала по ссылке или `@handle`. В комплект входит стартовый канал **«витялохматаяжопа»** (`vitya`) с логотипом. Сам планировщик эфира на NAS пока использует явные правила и метаданные.
+
+Подробная инструкция: [Каналы, анкета, промпт и YouTube](docs/channel-dashboard-ru.md).
 
 # Настройка AI-TV на русском
 

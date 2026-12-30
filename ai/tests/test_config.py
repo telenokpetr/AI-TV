@@ -54,9 +54,9 @@ def test_invalid_url_is_rejected(tmp_path: Path) -> None:
         load_runtime(env)
 
 
-def test_default_agent_config_has_three_profiles() -> None:
+def test_default_agent_config_has_required_and_starter_profiles() -> None:
     config = load_agent_config(DEFAULT_CONFIG_PATH)
-    assert set(config.channels) == {"my", "kids", "relax"}
+    assert set(config.channels) == {"my", "kids", "relax", "vitya"}
     assert config.channels["my"].age_max is None
     assert config.channels["kids"].age_max == 14
     assert config.channels["my"].auto_download is False
@@ -65,6 +65,12 @@ def test_default_agent_config_has_three_profiles() -> None:
     assert config.channels["kids"].min_tmdb_rating is None
     assert config.channels["kids"].min_year is None
     assert "tmdb:movie:508965" in config.channels["kids"].blocked_candidate_ids
+    vitya = config.channels["vitya"]
+    assert vitya.title == "витялохматаяжопа"
+    assert vitya.nas_sync is False
+    assert vitya.source_mix.series == 30
+    assert vitya.source_mix.movies == 30
+    assert vitya.source_mix.youtube == 40
 
 
 def test_profile_missing_kids_is_rejected(tmp_path: Path) -> None:

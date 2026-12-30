@@ -54,7 +54,12 @@ def test_sync_catalog_stores_all_three_channels_and_rejects_missing() -> None:
         assert result["channels"]["my"]["new"] == 1
         assert len(store.list_candidates()) == 3
         second = sync_catalog(settings, FakeNas(items), store)
-        assert all(item["unchanged"] == 1 for item in second["channels"].values())
+        assert all(
+            item["unchanged"] == 1
+            for channel, item in second["channels"].items()
+            if channel != "vitya"
+        )
+        assert second["channels"]["vitya"]["local_only"] is True
 
     with Store(":memory:") as store:
         with pytest.raises(NasError, match="relax"):

@@ -19,6 +19,7 @@
       <div class="view-switch" id="viewSwitch" role="tablist" aria-label="Режим просмотра">
         <button id="reviewModeBtn" class="view-btn is-active" type="button" role="tab" aria-selected="true">По одной</button>
         <button id="catalogModeBtn" class="view-btn" type="button" role="tab" aria-selected="false">Каталог</button>
+        <button id="studioModeBtn" class="view-btn" type="button" role="tab" aria-selected="false">Анкета и ИИ</button>
       </div>
       <button id="refreshBtn" class="refresh-btn" type="button" title="Найти новые карточки по всем каналам">↻ Подтянуть новые</button>
       <span class="dot"></span>
@@ -30,10 +31,13 @@
     <nav class="channel-tabs" id="channelTabs" aria-label="Каналы"></nav>
 
     <section class="hero">
-      <div class="hero-copy">
-        <div class="eyebrow">Подборка канала</div>
-        <h1 id="channelTitle">Загрузка…</h1>
-        <p id="channelSubtitle"></p>
+      <div class="hero-main">
+        <img id="channelLogo" class="hero-logo" alt="" hidden>
+        <div class="hero-copy">
+          <div class="eyebrow">Подборка канала</div>
+          <h1 id="channelTitle">Загрузка…</h1>
+          <p id="channelSubtitle"></p>
+        </div>
       </div>
       <div class="stats" id="channelStats"></div>
     </section>
@@ -88,6 +92,154 @@
         <button class="link-btn" id="resetFilters" type="button">Сбросить фильтры</button>
       </div>
       <section id="grid" class="grid" aria-live="polite"></section>
+    </section>
+
+    <section id="studioView" class="studio-view" hidden aria-label="Анкета канала и настройки ИИ">
+      <div class="studio-head">
+        <div>
+          <div class="eyebrow" id="studioEyebrow">Настройка канала</div>
+          <h2 id="studioHeading">Анкета для ИИ</h2>
+          <p id="studioLead">Ответьте на вопросы — агент будет оценивать контент по вашим правилам. Поля можно менять в любой момент.</p>
+        </div>
+        <div class="studio-presets">
+          <button id="mixPresetBtn" class="ghost-btn" type="button">По умолчанию 30 / 30 / 40</button>
+        </div>
+      </div>
+
+      <div class="studio-grid">
+        <div class="studio-card">
+          <h3>О канале</h3>
+          <div class="form-grid two">
+            <label class="field">
+              <span>Название канала</span>
+              <input id="studioTitle" type="text" maxlength="80" placeholder="Например, Вечерний юмор">
+            </label>
+            <label class="field">
+              <span>Короткий слоган</span>
+              <input id="studioSubtitle" type="text" maxlength="300" placeholder="О чём канал в одной строке">
+            </label>
+          </div>
+          <label class="field">
+            <span>Описание и портрет зрителя</span>
+            <textarea id="studioDescription" rows="5" maxlength="3000" placeholder="Кто смотрит канал, какое настроение и формат ему подходят"></textarea>
+            <small>Это основной текст, по которому ИИ понимает тему канала.</small>
+          </label>
+          <div class="form-grid two">
+            <label class="field">
+              <span>Что нравится <small>по одному пункту или через запятую</small></span>
+              <textarea id="studioInterests" rows="5" placeholder="юмор&#10;обзоры кино&#10;приключения"></textarea>
+            </label>
+            <label class="field">
+              <span>Что не подходит <small>по одному пункту или через запятую</small></span>
+              <textarea id="studioAvoid" rows="5" placeholder="политика&#10;ужасы&#10;взрослый контент"></textarea>
+            </label>
+          </div>
+          <div class="form-grid four">
+            <label class="field">
+              <span>Возраст до</span>
+              <input id="studioAge" type="number" min="0" max="18" placeholder="не задан">
+            </label>
+            <label class="field">
+              <span>Год от</span>
+              <input id="studioMinYear" type="number" min="1900" max="2100" placeholder="любой">
+            </label>
+            <label class="field">
+              <span>Рейтинг TMDB от</span>
+              <input id="studioMinRating" type="number" min="0" max="10" step="0.1" placeholder="любой">
+            </label>
+            <label class="field">
+              <span>Порог рекомендации</span>
+              <input id="studioThreshold" type="number" min="0" max="100" value="70">
+            </label>
+          </div>
+        </div>
+
+        <div class="studio-side">
+          <div class="studio-card">
+            <div class="card-head-row">
+              <div>
+                <h3>Баланс эфира</h3>
+                <p class="hint">Целевые доли контента. Сумма должна быть ровно 100%.</p>
+              </div>
+              <span id="studioMixTotal" class="mix-total">100%</span>
+            </div>
+            <div class="mix-grid">
+              <label class="field mix-field">
+                <span>📺 Сериалы</span>
+                <div class="percent-input"><input id="studioSeries" type="number" min="0" max="100" value="30"><span>%</span></div>
+              </label>
+              <label class="field mix-field">
+                <span>🎬 Фильмы</span>
+                <div class="percent-input"><input id="studioMovies" type="number" min="0" max="100" value="30"><span>%</span></div>
+              </label>
+              <label class="field mix-field">
+                <span>▶ YouTube</span>
+                <div class="percent-input"><input id="studioYoutube" type="number" min="0" max="100" value="40"><span>%</span></div>
+              </label>
+            </div>
+            <div class="mix-bar" aria-hidden="true">
+              <span id="mixBarSeries" class="mix-series"></span>
+              <span id="mixBarMovies" class="mix-movies"></span>
+              <span id="mixBarYoutube" class="mix-youtube"></span>
+            </div>
+            <p id="studioMixHint" class="hint">По умолчанию: 30% сериалы, 30% фильмы, 40% YouTube.</p>
+          </div>
+
+          <div class="studio-card">
+            <div class="card-head-row">
+              <div>
+                <h3>Мой YouTube-канал</h3>
+                <p class="hint">Публичные ролики по ссылке. Без пароля и OAuth.</p>
+              </div>
+              <span id="studioYoutubeBadge" class="status-pill">не подключён</span>
+            </div>
+            <label class="field">
+              <span>Ссылка на канал или @handle</span>
+              <input id="studioYoutubeUrl" type="text" maxlength="500" placeholder="https://www.youtube.com/@mychannel">
+            </label>
+            <div id="studioYoutubeConnected" class="youtube-connected" hidden>
+              <span class="status-dot"></span>
+              <span id="studioYoutubeTitle"></span>
+              <a id="studioYoutubeLink" href="#" target="_blank" rel="noopener noreferrer">открыть</a>
+            </div>
+            <div class="inline-actions">
+              <button id="studioYoutubeSaveBtn" class="secondary-btn" type="button">Подключить канал</button>
+              <button id="studioYoutubeDisconnectBtn" class="ghost-btn" type="button" hidden>Отключить</button>
+            </div>
+            <p class="hint">Импортируются последние публичные видео из RSS-ленты YouTube. Приватные ролики и статистика кабинета не запрашиваются.</p>
+          </div>
+
+          <div class="studio-card eval-card">
+            <div class="card-head-row">
+              <div>
+                <h3>Оценка ИИ</h3>
+                <p class="hint">Новый промпт меняет версию оценки. Запустите переоценку, чтобы получить свежие баллы.</p>
+              </div>
+              <span id="studioEvalBadge" class="status-pill">готова</span>
+            </div>
+            <div id="studioEvalStatus" class="eval-status">Оценка ещё не запускалась в этой сессии.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="studio-card prompt-card">
+        <div class="card-head-row">
+          <div>
+            <h3>Дополнительный промпт для ИИ</h3>
+            <p class="hint">Добавляется к анкете и имеет приоритет над общими предпочтениями. Формат JSON и шкала 0–100 сохраняются.</p>
+          </div>
+          <span id="studioPromptCounter" class="counter">0 / 6000</span>
+        </div>
+        <textarea id="studioPrompt" rows="5" maxlength="6000" placeholder="Например: ставь высокие оценки только за добрый юмор; избегай спойлеров; ролики короче 3 минут не предлагай…"></textarea>
+      </div>
+
+      <div class="studio-actions">
+        <div id="studioSaveHint" class="save-hint">Изменения сохраняются в локальной базе агента.</div>
+        <div class="inline-actions">
+          <button id="studioSaveBtn" class="secondary-btn" type="button">Сохранить анкету</button>
+          <button id="studioSaveEvaluateBtn" class="primary-btn" type="button">Сохранить и переоценить</button>
+        </div>
+      </div>
     </section>
   </main>
 

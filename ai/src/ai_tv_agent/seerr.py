@@ -240,7 +240,32 @@ def _harvest_queries(channel: str, profile: ChannelProfile) -> list[tuple[str, d
                 }),
             ),
         ]
-    raise ValueError(f"Неизвестный канал: {channel}")
+    # Dashboard-created channels do not have bespoke TMDB filters.  Reuse the
+    # survey limits so a new channel can still pull a starter pool when Seerr
+    # is available; the YouTube share is filled by its connected channel.
+    base = {
+        "sortBy": "popularity.desc",
+        "voteAverageGte": profile.min_tmdb_rating,
+        "voteCountGte": profile.min_tmdb_votes,
+    }
+    if profile.require_russian:
+        base["language"] = "ru"
+    queries: list[tuple[str, dict[str, Any]]] = []
+    if profile.source_mix.movies > 0:
+        queries.append(
+            (
+                "movie",
+                defined({**base, "primaryReleaseDateGte": min_year}),
+            )
+        )
+    if profile.source_mix.series > 0:
+        queries.append(
+            (
+                "series",
+                defined({**base, "firstAirDateGte": min_year}),
+            )
+        )
+    return queries
 
 
 def harvest_channel(

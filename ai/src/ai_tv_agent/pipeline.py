@@ -30,15 +30,32 @@ def sync_catalog(
         for item in remote
         if isinstance(item, dict) and item.get("key")
     }
-    missing = [key for key in settings.agent.channels if key not in available]
+    nas_channels = [
+        key for key, profile in settings.agent.channels.items() if profile.nas_sync
+    ]
+    local_channels = [
+        key for key, profile in settings.agent.channels.items() if not profile.nas_sync
+    ]
+    missing = [key for key in nas_channels if key not in available]
     if missing:
         raise NasError("NAS не вернул каналы: " + ", ".join(missing))
     result: dict[str, Any] = {"channels": {}}
-    for channel in settings.agent.channels:
+    for channel in nas_channels:
         catalog = nas.get_curation(channel)
         result["channels"][channel] = store.upsert_candidates(
             channel, catalog["items"], seen_at=seen_at
         )
+    for channel in local_channels:
+        # Local dashboard channels have no NAS counterpart; their YouTube and
+        # Seerr candidates stay in the local database.
+        result["channels"][channel] = {
+            "received": 0,
+            "new": 0,
+            "changed": 0,
+            "unchanged": 0,
+            "inactive": 0,
+            "local_only": True,
+        }
     return result
 
 
